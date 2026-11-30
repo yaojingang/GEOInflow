@@ -5,6 +5,8 @@ import { withControlReadTiming } from '../warehouse/control-db';
 export type ReadStage =
   | 'analysis-coverage'
   | 'analysis-proof'
+  | 'geo-history-parts'
+  | 'geo-history-content'
   | 'log-extent'
   | 'log-page'
   | 'browser-population'

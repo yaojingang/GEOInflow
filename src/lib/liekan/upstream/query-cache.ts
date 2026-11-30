@@ -32,7 +32,7 @@ export interface CachedResult<T> {
   generatedAt: number;
   expiresAt: number;
   status: 'hit' | 'miss' | 'coalesced';
-  tier?: 'memory' | 'redis' | 'computed';
+  tier?: 'memory' | 'redis' | 'postgres' | 'computed';
 }
 interface Entry {
   bytes: Buffer;

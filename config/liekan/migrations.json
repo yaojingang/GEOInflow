@@ -124,5 +124,7 @@
   "101_geo_coverage_revision.sql": "d3e763473203ce8e4c5c7d12fe9116f9e939b11bcfed9dc3bdb0862dd97671d3",
   "102_warehouse_v2_upload_fk.sql": "6ab36cac883707edee7d734feb1265d4c20bcb2ef374eb1ced01780e36ffe25f",
   "103_warehouse_v2_evidence_deletion.sql": "4ffd88cf6b8f6eb56e4c75377913df84c289a80980b6defd02450cd930e03c9a",
-  "104_ingest_batch_event_time.sql": "452a9da14d7b24cf59e6d7696283e756f0d7ec47e512e61aac8c5ac1b2a1cf28"
+  "104_ingest_batch_event_time.sql": "452a9da14d7b24cf59e6d7696283e756f0d7ec47e512e61aac8c5ac1b2a1cf28",
+  "105_v2_geo_score_cache.sql": "5b346e432805a9b989440861aa75f7bf38e2190594d9d3293d54f5118e7bd698",
+  "106_v2_geo_history_proof.sql": "a4a527ca85e2dbd94536c7b673479eaee227e049714ed5ac3c3f887b1e264820"
 }

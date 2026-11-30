@@ -70,7 +70,7 @@ vi.mock('../log-ingestion/queue', () => ({
 }));
 vi.mock('./warehouse-geo-history', async original => ({
   ...(await original<typeof import('./warehouse-geo-history')>()),
-  geoLogHistory: (...args: any[]) => h.history(...args),
+  geoLogHistory: async (...args: any[]) => ({ segments: await h.history(...args), signature: null }),
 }));
 vi.mock('./geo-weight-sql', () => ({
   geoWeightAggregate: (...args: any[]) => h.aggregate(...args),
@@ -114,6 +114,8 @@ import { aiTransaction } from './ai-db';
 import { geoDateOffset, geoWindow } from '../geo-weight/window';
 import { GEO_ALGORITHM } from '../geo-weight/policy';
 import { GEO_SCOPE_HASH } from './geo-weight';
+import { processSingleton } from './process-singleton';
+import { QueryCache } from './query-cache';
 const enabled = !!process.env.LIEKAN_GEO_SNAPSHOT_TEST_URL;
 let pool: Pool, boss: PgBoss;
 const actor = { id: randomUUID(), role: 'admin' },
@@ -165,6 +167,8 @@ describe.skipIf(!enabled)('durable GEO snapshots in an owned PostgreSQL database
       '071_warehouse_geo_publication.sql',
       '101_geo_coverage_revision.sql',
       '104_ingest_batch_event_time.sql',
+      '105_v2_geo_score_cache.sql',
+      '106_v2_geo_history_proof.sql',
     ]) {
       await q(await readFile(`db/liekan/migrations/${migration}`, 'utf8'));
     }
@@ -206,6 +210,78 @@ describe.skipIf(!enabled)('durable GEO snapshots in an owned PostgreSQL database
   afterAll(async () => {
     await boss?.stop();
     await pool?.end();
+  });
+  it('reuses a verified v2 score after process memory is cleared and recomputes after a historical change', async () => {
+    vi.stubEnv('LIEKAN_WAREHOUSE_V2', '1');
+    try {
+      const memory = processSingleton(
+        'v2-geo-live-results',
+        () => new QueryCache(128, 8 * 1024 * 1024),
+      );
+      const request = { ...input(), view: 'summary' };
+      const first = await readGeoWeightSnapshot(actor, site, request);
+      memory.clear();
+      const repeated = await readGeoWeightSnapshot(actor, site, request);
+      expect(h.aggregate).toHaveBeenCalledTimes(1);
+      expect(repeated).toEqual(first);
+      h.history.mockResolvedValue([{ segment: 'hours', rows: '2', fingerprint: 'backfill' }]);
+      await readGeoWeightSnapshot(actor, site, request);
+      expect(h.aggregate).toHaveBeenCalledTimes(2);
+      await q("UPDATE liekan_v2_geo_score_cache SET calculated_at=now()-interval '91 days' WHERE website_id=$1", site);
+      await reconcileGeoSnapshots(boss);
+      expect(await q('SELECT view FROM liekan_v2_geo_score_cache WHERE website_id=$1', site)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+  it('rechecks access after retrieving a persisted score and purges both views when a deletion starts', async () => {
+    vi.stubEnv('LIEKAN_WAREHOUSE_V2', '1');
+    try {
+      const team = randomUUID();
+      await q('INSERT INTO team(team_id) VALUES($1)', team);
+      await q(
+        "INSERT INTO team_user(team_id,user_id,role) VALUES($1,$2,'team-member')",
+        team,
+        actor.id,
+      );
+      await q('UPDATE "user" SET role=$2 WHERE user_id=$1', actor.id, 'user');
+      await q('UPDATE website SET user_id=NULL,team_id=$2 WHERE website_id=$1', site, team);
+      await readGeoWeightSnapshot(actor, site, input());
+      await readGeoWeightSnapshot(actor, site, { ...input(), view: 'summary' });
+      const cachedViews = () =>
+        q('SELECT view FROM liekan_v2_geo_score_cache WHERE website_id=$1 ORDER BY view', site);
+      expect(await cachedViews()).toEqual([{ view: 'detail' }, { view: 'summary' }]);
+      processSingleton('v2-geo-live-results', () => new QueryCache()).clear();
+      let revoked = false;
+      h.afterQuery = async sql => {
+        if (!revoked && sql.includes('SELECT result FROM liekan_v2_geo_score_cache')) {
+          revoked = true;
+          await q('DELETE FROM team_user WHERE team_id=$1 AND user_id=$2', team, actor.id);
+        }
+      };
+      await expect(readGeoWeightSnapshot(actor, site, input())).rejects.toMatchObject({
+        status: 404,
+      });
+      expect(revoked).toBe(true);
+      h.afterQuery = null;
+      await q(
+        "INSERT INTO team_user(team_id,user_id,role) VALUES($1,$2,'team-member')",
+        team,
+        actor.id,
+      );
+      await q(
+        "INSERT INTO liekan_v2_evidence_deletion(website_id,revision,pending_kind) VALUES($1,1,'reset')",
+        site,
+      );
+      expect(await cachedViews()).toEqual([]);
+      await expect(readGeoWeightSnapshot(actor, site, input())).rejects.toMatchObject({
+        status: 503,
+      });
+      expect(h.aggregate).toHaveBeenCalledTimes(2);
+    } finally {
+      h.afterQuery = null;
+      vi.unstubAllEnvs();
+    }
   });
   it('scores one window for a live v2 summary and keeps the six-window digest on the legacy export path', async () => {
     vi.stubEnv('LIEKAN_WAREHOUSE_V2', '1');
