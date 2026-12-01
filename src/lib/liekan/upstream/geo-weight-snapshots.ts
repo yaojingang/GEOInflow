@@ -1,3 +1,4 @@
+import { traceReadAuthorization } from './report-read-diagnostics';
 import { currentAnalysisPermit } from './analysis-permit-context';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,7 +17,7 @@ import {
   geoWeightResponseSchema,
 } from '../contracts/geo-weight';
 import { GEO_ALGORITHM } from '../geo-weight/policy';
-import { canonicalGeoTimezone, geoDateOffset, geoWindow } from '../geo-weight/window';
+import { canonicalGeoTimezone, geoDateOffset, geoScoreWindows, geoWindow } from '../geo-weight/window';
 import { getQueue } from '../log-ingestion/queue';
 import { aiExecutor, type AiTx } from './ai-db';
 import { authorizeCrawler, type CrawlerActor } from './crawler-access';
@@ -27,7 +28,19 @@ import {
   parseGeoWeightQuery,
 } from './geo-weight';
 import { LiekanError } from './errors';
-import { noteCacheResult } from './cache-context';
+import {
+  geoControlHistory,
+  type GeoHistoryProof,
+  geoLogHistory,
+  geoPendingWindowsSql,
+} from './warehouse-geo-history';
+import { QueryCache } from './query-cache';
+import { processSingleton } from './process-singleton';
+import { withPublishedRegistry } from './crawler-registry-context';
+import { currentCacheContext, noteCacheResult } from './cache-context';
+import { warehouseEnabled } from '../warehouse/runtime';
+import type { ReadBoundary } from '../warehouse/read';
+import { warehouseV2Enabled } from '../warehouse-v2/index';
 
 export const GEO_SNAPSHOT_QUEUE = 'liekan-geo-weight-snapshot';
 export const GEO_SNAPSHOT_LIMITS = Object.freeze({
@@ -97,17 +110,28 @@ export async function geoSnapshotAccess(
   websiteId: string,
   timezone: string,
   asOf: string,
+  pendingCutoffs?: string[],
 ) {
-  const website = await authorizeCrawler(tx, actor, websiteId);
+  const website = await traceReadAuthorization(() => authorizeCrawler(tx, actor, websiteId));
   const [setting] = await tx.query(
     'SELECT ai_crawler_enabled FROM liekan_setting WHERE website_id=$1::uuid',
     websiteId,
   );
   if (setting?.ai_crawler_enabled === false) throw new LiekanError('AI 蜘蛛数据展示已关闭', 403);
-  const [state] = await tx.query(
-    'SELECT epoch,data_revision::text FROM liekan_log_state WHERE website_id=$1::uuid',
-    websiteId,
-  );
+  const [state] = warehouseV2Enabled()
+    ? await tx.query(
+        `SELECT s.epoch,s.data_revision::text,coalesce(d.revision,0)::text AS deletion_revision,d.pending_kind
+          ${pendingCutoffs ? `, ${geoPendingWindowsSql} AS pending_windows` : ''}
+         FROM (SELECT $1::uuid AS website_id) w LEFT JOIN liekan_log_state s USING(website_id)
+         LEFT JOIN liekan_v2_evidence_deletion d USING(website_id)`,
+        websiteId,
+        ...(pendingCutoffs ? [pendingCutoffs] : []),
+      )
+    : await tx.query(
+        'SELECT epoch,data_revision::text FROM liekan_log_state WHERE website_id=$1::uuid',
+        websiteId,
+      );
+  if (state?.pending_kind) throw new LiekanError('站点统计正在清理，请稍后重试', 503);
   const earliest = geoWindow(geoDateOffset(asOf, -30), timezone);
   const window = geoWindow(asOf, timezone);
   const [proof] = await tx.query(
@@ -124,10 +148,23 @@ export async function geoSnapshotAccess(
     algorithm: GEO_ALGORITHM,
     scopeHash: GEO_SCOPE_HASH,
     evidenceRevision: proof?.revision || '0',
+    ...(warehouseV2Enabled() || warehouseEnabled()
+      ? {
+          warehouse: warehouseV2Enabled()
+            ? { epoch: String(state?.epoch || 1), deletion_revision: state.deletion_revision }
+            : (
+                await tx.query(
+                  "SELECT epoch::text,deletion_revision::text FROM liekan_warehouse_site WHERE website_id=$1::uuid AND state='active'",
+                  websiteId,
+                )
+              )[0] ?? null,
+        }
+      : {}),
   };
   return {
     ...boundary,
     strongVersion: digest(boundary),
+    pendingWindows: state?.pending_windows as boolean[] | undefined,
     ownership: digest([website.ownerUserId, website.teamId]),
     dataRevision: state?.data_revision || '0',
     canRecalculate: website.canControl,
@@ -227,6 +264,8 @@ async function exactSnapshot(
     `UPDATE liekan_geo_weight_snapshot SET last_read_at=now()${exporting ? ",export_until=greatest(coalesce(export_until,now()),now()+interval '60 seconds')" : ''} WHERE id=$1::uuid`,
     snapshot.id,
   );
+  if (warehouseEnabled() && exporting) await tx.execute(`UPDATE liekan_warehouse_reference r SET expires_at=greatest(s.expires_at,s.export_until)
+    FROM liekan_geo_weight_snapshot s WHERE r.kind='geo' AND r.owner_id=s.id AND s.id=$1::uuid`, snapshot.id);
   return { snapshot, access };
 }
 async function inspect(
@@ -388,6 +427,7 @@ async function expireSnapshots() {
         await tx.execute('DELETE FROM liekan_geo_weight_snapshot WHERE id=ANY($1::uuid[])', [
           ...ids,
         ]);
+      if (warehouseEnabled() && ids.size) await tx.execute("DELETE FROM liekan_warehouse_reference WHERE kind='geo' AND owner_id=ANY($1::uuid[])", [...ids]);
     });
   }
 }
@@ -405,6 +445,7 @@ async function prune(tx: AiTx, websiteId: string, reserveBytes = 0) {
     `DELETE FROM liekan_geo_weight_head WHERE website_id=$1::uuid AND task_status NOT IN ('queued','running') AND last_read_at<now()-interval '90 days' AND NOT EXISTS(SELECT 1 FROM liekan_geo_weight_request r WHERE r.head_id=liekan_geo_weight_head.id AND r.created_at>=now()-interval '90 days')`,
     websiteId,
   );
+  if (warehouseEnabled()) return true;
   const candidates = await tx.query(
     `SELECT s.id,s.result_bytes FROM liekan_geo_weight_snapshot s WHERE s.website_id=$1::uuid
     AND (s.export_until IS NULL OR s.export_until<now())
@@ -526,6 +567,7 @@ async function register(
       !manual &&
       head &&
       head.error_code !== 'authority_or_boundary_changed' &&
+      !(warehouseEnabled() && ['capacity_exhausted','result_too_large'].includes(head.error_code)) &&
       ((head.snapshot_id && head.task_status !== 'ready') ||
         ['failed', 'capacity_blocked'].includes(head.task_status))
     )
@@ -543,7 +585,7 @@ async function register(
         'SELECT count(*)::int AS count FROM liekan_geo_weight_head WHERE website_id=$1::uuid',
         websiteId,
       );
-      if (!available || (!head && heads.count >= GEO_SNAPSHOT_LIMITS.heads))
+      if (!available || (!warehouseEnabled() && !head && heads.count >= GEO_SNAPSHOT_LIMITS.heads))
         return { task_status: 'capacity_blocked', error_code: 'capacity_exhausted' };
       if (head) {
         [head] = await tx.query(
@@ -576,7 +618,7 @@ async function register(
         'SELECT count(*)::int AS count FROM liekan_geo_weight_request WHERE website_id=$1::uuid',
         websiteId,
       );
-      if (count.count >= 500)
+      if (!warehouseEnabled() && count.count >= 500)
         throw new LiekanError('GEO 待处理口径已达上限，请在 60 秒后重新读取', 429);
       await tx.execute(
         'INSERT INTO liekan_geo_weight_request(website_id,actor_id,request_id,parameter_hash,head_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5::uuid)',
@@ -590,14 +632,180 @@ async function register(
     return head;
   });
 }
+const geoLiveCache = processSingleton(
+  'v2-geo-live-results',
+  () => new QueryCache(128, 8 * 1024 * 1024),
+);
+const geoLiveTtl = 10 * 60000;
+
 export async function readGeoWeightSnapshot(
   actor: CrawlerActor,
   websiteId: string,
   input: unknown,
-  options: { signal?: AbortSignal; statusOnly?: boolean } = {},
+  options: {
+    signal?: AbortSignal;
+    statusOnly?: boolean;
+    legacyExportDigest?: boolean;
+    onCache?: (tier: 'memory' | 'postgres' | 'computed') => void;
+    fresh?: boolean;
+  } = {},
 ): Promise<GeoWeightSnapshotResponse> {
   if (options.signal?.aborted) throw new LiekanError('统计读取已取消', 499);
   const p = parseGeoSnapshotQuery(input);
+  if (warehouseV2Enabled() && !p.snapshotId && !p.taskId) {
+    const view = options.legacyExportDigest ? 'detail' : p.view;
+    const windows = geoScoreWindows(p.asOf, p.timezone, view);
+    const end = windows[0].endAt;
+    const start = windows[windows.length - 1].startAt;
+    const cutoffs = windows.map(window => new Date(window.endAt).toISOString());
+    const readAccess = (tx: Tx) => geoSnapshotAccess(tx, actor, websiteId, p.timezone, p.asOf, cutoffs);
+    const accessKey = (access: Awaited<ReturnType<typeof readAccess>>) =>
+      digest([access.strongVersion, access.ownership, access.pendingWindows]);
+    const controlsAtCutoff = (tx: Tx) => geoControlHistory(tx, websiteId, start, end);
+    return withPublishedRegistry(async catalog => {
+      const context = currentCacheContext();
+      const reuse = !options.fresh && !context?.refresh && !context?.bypass;
+      const persist = p.mode === 'current' && !context?.bypass;
+      const { initial, saved } = await transaction(async tx => {
+        const initial = await readAccess(tx);
+        if (!persist) return { initial, saved: undefined };
+        const [entry] = await tx.query<{ history_proof: GeoHistoryProof | null }>(
+          `SELECT history_proof FROM liekan_v2_geo_score_cache
+           WHERE website_id=$1::uuid AND timezone=$2 AND view=$3 AND as_of=$4::date`,
+          websiteId,
+          p.timezone,
+          view,
+          p.asOf,
+        );
+        return { initial, saved: entry?.history_proof ?? undefined };
+      });
+      const initialAccessKey = accessKey(initial);
+      const history = (proof?: GeoHistoryProof) =>
+        geoLogHistory(websiteId, end, options.signal, proof, persist);
+      const logs = await history(saved);
+      const before = await transaction(async tx => {
+        const controls = await controlsAtCutoff(tx);
+        const key = digest([
+          'v2-geo-score-1',
+          websiteId,
+          p.timezone,
+          p.asOf,
+          view,
+          catalog.version,
+          catalog.state,
+          catalog.contentHash,
+          initialAccessKey,
+          controls,
+          logs.segments,
+        ]);
+        const memory = reuse ? geoLiveCache.getLocal<GeoWeightResponse>(key) : undefined;
+        let value = memory?.value;
+        let tier: 'memory' | 'postgres' | 'computed' = value ? 'memory' : 'computed';
+        if (!value && reuse && persist) {
+          const [stored] = await tx.query<{
+            result: Omit<GeoWeightResponse, 'canManageCatalog' | 'snapshotId'>;
+          }>(
+            `SELECT result FROM liekan_v2_geo_score_cache
+             WHERE website_id=$1::uuid AND timezone=$2 AND view=$3 AND as_of=$4::date AND input_digest=$5`,
+            websiteId,
+            p.timezone,
+            view,
+            p.asOf,
+            key,
+          );
+          if (stored) {
+            value = { ...stored.result, canManageCatalog: initial.canManageCatalog };
+            tier = 'postgres';
+          }
+        }
+        if (value && persist && logs.signature && saved?.signature !== logs.signature) {
+          await tx.execute(
+            `UPDATE liekan_v2_geo_score_cache SET history_proof=$6::jsonb
+             WHERE website_id=$1::uuid AND timezone=$2 AND view=$3 AND as_of=$4::date AND input_digest=$5`,
+            websiteId,
+            p.timezone,
+            view,
+            p.asOf,
+            key,
+            JSON.stringify(logs),
+          );
+        }
+        // Re-authorize after both the ClickHouse proof and the saved result lookup.
+        const access = await readAccess(tx);
+        if (initialAccessKey !== accessKey(access))
+          throw new LiekanError('统计基准已变化，请重新读取', 409);
+        return { key, value, tier, access, controls, expiresAt: memory?.expiresAt };
+      });
+      const result =
+        before.value ??
+        (await calculateGeoWeight(
+          actor,
+          websiteId,
+          { asOf: p.asOf, timezone: p.timezone, view },
+          { fresh: true, signal: options.signal },
+        ));
+      let access = before.access;
+      if (!before.value) {
+        const finalHistory = await history(logs);
+        if (digest(logs.segments) !== digest(finalHistory.segments))
+          throw new LiekanError('统计基准已变化，请重新读取', 409);
+        access = await transaction(async tx => {
+          if (persist) {
+            const payload = JSON.stringify(result);
+            if (Buffer.byteLength(payload) <= GEO_SNAPSHOT_LIMITS.resultBytes) {
+              await tx.execute(
+                `INSERT INTO liekan_v2_geo_score_cache
+                 (website_id,timezone,view,as_of,input_digest,calculated_at,result,history_proof)
+                 VALUES ($1::uuid,$2,$3,$4::date,$5,$6::timestamptz,$7::jsonb-'canManageCatalog'-'snapshotId',$8::jsonb)
+                 ON CONFLICT (website_id,timezone,view) DO UPDATE SET as_of=EXCLUDED.as_of,
+                   input_digest=EXCLUDED.input_digest,calculated_at=EXCLUDED.calculated_at,result=EXCLUDED.result,
+                   history_proof=EXCLUDED.history_proof
+                 WHERE (liekan_v2_geo_score_cache.as_of,liekan_v2_geo_score_cache.calculated_at)
+                    <= (EXCLUDED.as_of,EXCLUDED.calculated_at)`,
+                websiteId,
+                p.timezone,
+                view,
+                p.asOf,
+                before.key,
+                new Date(result.calculatedAt),
+                payload,
+                finalHistory.signature ? JSON.stringify(finalHistory) : null,
+              );
+            }
+          }
+          const controls = await controlsAtCutoff(tx);
+          const current = await readAccess(tx);
+          if (initialAccessKey !== accessKey(current) || before.controls !== controls)
+            throw new LiekanError('统计基准已变化，请重新读取', 409);
+          return current;
+        });
+      }
+      if (options.signal?.aborted) throw new LiekanError('统计读取已取消', 499);
+      const generatedAt = Date.parse(result.calculatedAt);
+      const expiresAt = before.expiresAt ?? Date.now() + geoLiveTtl;
+      if (before.tier !== 'memory' && !context?.bypass)
+        geoLiveCache.putLocal(
+          before.key,
+          { value: result, generatedAt, expiresAt, status: 'miss' },
+          [],
+        );
+      const response = envelope(
+        p,
+        access,
+        { id: null, task_status: 'ready' },
+        { as_of: p.asOf, result: { ...result, dataRevision: access.dataRevision } },
+      );
+      options.onCache?.(before.tier);
+      noteCacheResult({
+        value: response,
+        generatedAt,
+        expiresAt,
+        status: before.value ? 'hit' : 'miss',
+        tier: before.tier,
+      });
+      return response;
+    });
+  }
   let state = await inspect(actor, websiteId, p);
   if (
     !p.snapshotId &&
@@ -606,6 +814,8 @@ export async function readGeoWeightSnapshot(
     (!state.head ||
       (state.head.task_status === 'ready' &&
         (!state.snapshot || state.snapshot.as_of !== p.asOf)) ||
+      (warehouseEnabled() &&
+        ['capacity_exhausted', 'result_too_large'].includes(state.head.error_code)) ||
       state.head.error_code === 'authority_or_boundary_changed')
   ) {
     const head = await register(actor, websiteId, p);
@@ -638,6 +848,9 @@ export async function recalculateGeoWeight(actor: CrawlerActor, websiteId: strin
   if (!parsed.success) throw new LiekanError('GEO 权重重算参数无效', 400);
   const { requestId, ...query } = parsed.data;
   const p = parseGeoSnapshotQuery({ ...query, view: 'detail' });
+  if (warehouseV2Enabled()) {
+    return readGeoWeightSnapshot(actor, websiteId, p, { fresh: true });
+  }
   const head = await register(actor, websiteId, p, { requestId });
   const state = await inspect(actor, websiteId, head.id ? { ...p, taskId: head.id } : p);
   return envelope(
@@ -656,7 +869,9 @@ export async function readLegacyGeoWeight(
   const p = parseGeoWeightQuery(input);
   const query = { ...p, mode: 'historical' as const };
   const deadline = Math.min(options.deadline || Infinity, Date.now() + 5000);
-  let state = await readGeoWeightSnapshot(actor, websiteId, query, { signal: options.signal });
+  // The legacy export locates a saved detail result by the digest returned by this GET.
+  const readOptions = { signal: options.signal, legacyExportDigest: true };
+  let state = await readGeoWeightSnapshot(actor, websiteId, query, readOptions);
   while (
     !state.result &&
     ['queued', 'running'].includes(state.taskStatus) &&
@@ -668,7 +883,7 @@ export async function readLegacyGeoWeight(
       },
     );
     state = await readGeoWeightSnapshot(actor, websiteId, query, {
-      signal: options.signal,
+      ...readOptions,
       statusOnly: true,
     });
   }
@@ -800,16 +1015,17 @@ export async function processGeoSnapshotJob(_job: GeoSnapshotJob, boss: PgBoss) 
       if (access.ownership !== head.ownership || access.strongVersion !== head.strong_version)
         throw new LiekanError('GEO 权重任务权限或基准已变化', 409);
     });
+    let warehouseBoundary: ReadBoundary | undefined;
     const result = await calculateGeoWeight(
       actor,
       head.website_id,
       { asOf: head.as_of, timezone: head.timezone, view: 'detail' },
-      { fresh: true, signal: abort.signal, globalLock: true },
+      { fresh: true, signal: abort.signal, globalLock: true, onWarehouseBoundary: value => { warehouseBoundary = value; } },
     );
     if (abort.signal.aborted) throw new LiekanError('GEO 权重任务租约已失效', 499);
     const { canManageCatalog: _permission, snapshotId: _id, ...shared } = result;
     const bytes = Buffer.byteLength(JSON.stringify(shared));
-    if (bytes > GEO_SNAPSHOT_LIMITS.resultBytes)
+    if (!warehouseEnabled() && bytes > GEO_SNAPSHOT_LIMITS.resultBytes)
       throw Object.assign(new Error('Result exceeds snapshot limit'), { code: 'result_too_large' });
     await transaction(async tx => {
       const permit=currentAnalysisPermit();
@@ -835,6 +1051,12 @@ export async function processGeoSnapshotJob(_job: GeoSnapshotJob, boss: PgBoss) 
       const access = await geoSnapshotAccess(tx, actor, head.website_id, head.timezone, head.as_of);
       if (access.ownership !== head.ownership || access.strongVersion !== head.strong_version)
         throw new LiekanError('GEO 权重任务权限或基准已变化', 409);
+      if (warehouseEnabled() && !warehouseV2Enabled()) {
+        const [boundary] = await tx.query('SELECT epoch::text,publication::text,deletion_revision::text,state FROM liekan_warehouse_site WHERE website_id=$1::uuid FOR SHARE', head.website_id);
+        if (!warehouseBoundary || boundary?.state !== 'active' || boundary.epoch !== warehouseBoundary.epoch ||
+          boundary.deletion_revision !== warehouseBoundary.deletionRevision || BigInt(boundary.publication) < BigInt(warehouseBoundary.publication))
+          throw new LiekanError('GEO 权重数据边界已变化', 409);
+      }
       if (!(await prune(tx, head.website_id, bytes)))
         throw new LiekanError('GEO 快照存储已达上限', 429);
       const id = randomUUID();
@@ -851,6 +1073,7 @@ export async function processGeoSnapshotJob(_job: GeoSnapshotJob, boss: PgBoss) 
         head.strong_version,
         head.expected_generation,
         JSON.stringify({
+          ...(warehouseBoundary ? { warehouse: warehouseBoundary } : {}),
           dataRevision: result.dataRevision,
           readCatalogVersion: result.readCatalogVersion,
           readCatalogHash: result.readCatalogHash,
@@ -890,6 +1113,9 @@ export async function processGeoSnapshotJob(_job: GeoSnapshotJob, boss: PgBoss) 
         bytes,
         result.snapshot,
       );
+      if (warehouseBoundary && !warehouseV2Enabled()) await tx.execute(`INSERT INTO liekan_warehouse_reference(reference_id,website_id,epoch,publication,kind,owner_id,expires_at)
+        SELECT $1::uuid,$2::uuid,$3::bigint,$4::bigint,'geo',$5::uuid,expires_at FROM liekan_geo_weight_snapshot WHERE id=$5::uuid`,
+        randomUUID(),head.website_id,warehouseBoundary.epoch,warehouseBoundary.publication,id);
       const changed = await tx.execute(
         `UPDATE liekan_geo_weight_head SET snapshot_id=$2::uuid,generation=expected_generation,task_status='ready',lease_owner=NULL,lease_until=NULL,next_retry_at=NULL,error_code=NULL,completed_at=now() WHERE id=$1::uuid AND task_status='running' AND lease_owner=$3::uuid AND lease_epoch=$4 AND generation=$5 AND expected_generation=$6`,
         head.id,
@@ -911,6 +1137,13 @@ export async function processGeoSnapshotJob(_job: GeoSnapshotJob, boss: PgBoss) 
 export async function reconcileGeoSnapshots(boss: PgBoss) {
   await expireSnapshots();
   await transaction(async tx => {
+    if (warehouseV2Enabled())
+      await tx.execute(
+        `DELETE FROM liekan_v2_geo_score_cache WHERE (website_id,timezone,view) IN (
+           SELECT website_id,timezone,view FROM liekan_v2_geo_score_cache
+           WHERE calculated_at < now()-interval '90 days'
+           ORDER BY calculated_at LIMIT 100 FOR UPDATE SKIP LOCKED)`,
+      );
     const rows = await tx.query(
       `SELECT h.* FROM liekan_geo_weight_head h LEFT JOIN liekan_jobs.job j ON j.id=h.job_id AND j.name=$1
       WHERE (h.task_status='running' AND h.lease_until<now()) OR

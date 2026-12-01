@@ -1,3 +1,4 @@
+import { traceReadAuthorization } from './report-read-diagnostics';
 import { geoDateOffset, geoWindow } from '../geo-weight/window';
 import { authenticateCrawler, type CrawlerActor } from './crawler-access';
 import { LiekanError } from './errors';
@@ -9,9 +10,9 @@ export async function geoSnapshotApi(
   accepted = false,
 ) {
   try {
-    const actor = await authenticateCrawler(request);
+    const actor = await traceReadAuthorization(() => authenticateCrawler(request));
     const result = await work(actor);
-    const current = await authenticateCrawler(request);
+    const current = await traceReadAuthorization(() => authenticateCrawler(request));
     if (current.id !== actor.id) throw new LiekanError('当前登录已失效', 401);
     if (request.signal.aborted) throw new LiekanError('统计读取已取消', 499);
     const now = Date.now();
