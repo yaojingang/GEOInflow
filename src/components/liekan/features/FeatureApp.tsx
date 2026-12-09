@@ -46,6 +46,7 @@ import { AnalysisTabs } from '../AnalysisTabs';
 import { DataLoading } from '../DataLoading';
 import { Navigation, useSidebarWidth } from '../Navigation';
 import { ProductFooter } from '../ProductFooter';
+import { useDashboardBranding } from '../DashboardBranding';
 import { WebsiteToolbar } from '../WebsiteToolbar';
 import { ManualRefreshControl } from '../ManualRefreshControl';
 import { activeQuickDateRange, QuickRangeButtons } from '../date-quick-range';
@@ -285,10 +286,12 @@ export function FeatureApp({
   const [segmentsOpen, setSegmentsOpen] = useState(false);
   const [websiteContextTarget, setWebsiteContextTarget] = useState<HTMLDivElement>(null);
   const page = featurePages.find(p => p.id === current.page);
+  const branding = useDashboardBranding();
   useLiekanPageTitle(
     current.id && /-editor$/.test(current.page)
       ? (page?.title || '').replace(/^创建/, '编辑')
       : page?.title || '网站管理',
+    branding?.branding.name,
   );
   const href = useCallback(
     (page: string, params: Record<string, any> = {}) =>

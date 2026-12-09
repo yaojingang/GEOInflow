@@ -23,6 +23,7 @@ import { featureNavigationHref, matchFeatureRoute } from './features/routes';
 import { Navigation, useSidebarWidth } from './Navigation';
 import { HistoryRepairNotice } from './features/HistoryRepairNotice';
 import { ProductFooter } from './ProductFooter';
+import { useDashboardBranding } from './DashboardBranding';
 import { WebsiteToolbar } from './WebsiteToolbar';
 import type { LiekanReport } from './types';
 import type { RobotsOverviewRange } from '@/lib/liekan/contracts/robots-overview';
@@ -44,8 +45,10 @@ export function LiekanShell({ children, user }: { children: ReactNode; user: Fea
   const route = pathname.includes('/geo')
     ? { page: geoPageFromPath(pathname), websiteId }
     : matchFeatureRoute(pathname, query) || { page: 'websites' };
+  const branding = useDashboardBranding();
   useLiekanPageTitle(
     websiteAnalysisFamily(route)?.label || pageNavigation[route.page]?.title || '网站管理',
+    branding?.branding.name,
   );
   const metadata = useWebsiteQuery(isGeo ? websiteId : undefined, {
     ...featureSiteQuery(user.id, websiteId),

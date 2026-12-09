@@ -1068,6 +1068,32 @@ describe('core form flows', () => {
     expect(mocks.post).not.toHaveBeenCalled();
     expect(screen.queryByText(/data-website-id=/)).not.toBeInTheDocument();
   });
+  it('renders both website settings panels with unique identities across rerenders', () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      mocks.query['site-record'] = mocks.context.site;
+      const view = render(<CorePages page="website-settings" />);
+      const display = screen.getByRole('heading', { name: '数据展示' });
+      const installation = screen.getByRole('heading', { name: '数据接入' });
+
+      view.rerender(<CorePages page="website-settings" />);
+      expect(screen.getByRole('heading', { name: '数据展示' })).toBe(display);
+      expect(screen.getByRole('heading', { name: '数据接入' })).toBe(installation);
+
+      mocks.context.siteId = 'site-2';
+      mocks.context.site = { ...mocks.context.site, id: 'site-2' };
+      mocks.query['site-record'] = mocks.context.site;
+      view.rerender(<CorePages page="website-settings" />);
+      expect(screen.getByRole('heading', { name: '数据展示' })).not.toBe(display);
+      expect(screen.getByRole('heading', { name: '数据接入' })).not.toBe(installation);
+      expect(consoleError).not.toHaveBeenCalledWith(
+        expect.stringContaining('Encountered two children with the same key'),
+        expect.anything(),
+      );
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
   it('derives settings sections from the URL and binds collection operations to the current website', async () => {
     mocks.context.query.section = 'collection';
     mocks.query['site-record'] = mocks.context.site;

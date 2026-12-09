@@ -1709,6 +1709,11 @@
     "version": "v1.2",
     "buildVersion": "1.2.0",
     "caption": "GEO STATS",
+    "dashboardCustomization": {
+      "scope": "instance",
+      "settingsSection": "basic",
+      "logoModes": ["text", "image"]
+    },
     "publishers": [
       "猎看科技",
       "北京日报社智源GEO"

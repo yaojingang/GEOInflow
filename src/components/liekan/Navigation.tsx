@@ -1,5 +1,4 @@
 'use client';
-import { liekanProduct } from '@/lib/liekan/contracts/product';
 import { useLiekanI18n } from '@/lib/liekan/i18n/client';
 
 import { useManualQuery as useQuery } from '@/lib/liekan/contracts/manual-refresh';
@@ -39,6 +38,7 @@ import { DialogActions, LiekanDialog, Icon, Notice, QueryState } from './feature
 import { defaultDateRange } from './viewState';
 import { NavigationFeedback } from './NavigationFeedback';
 import { ProductAboutDialog } from './ProductAboutDialog';
+import { DashboardBrand } from './DashboardBranding';
 
 export function useSidebarWidth() {
   const [width, setWidth] = useState(228);
@@ -429,11 +429,7 @@ export function Navigation({
           className={styles.brand}
           href={website ? safeHref('overview') : featureHref('websites')}
         >
-          <img src={`${process.env.basePath || ''}/liekan/features/logo.svg`} alt="" />
-          <span>
-            {liekanProduct.name}
-            <small>{liekanProduct.caption}</small>
-          </span>
+          <DashboardBrand />
         </Link>
         <nav className={styles.nav} aria-label={i18n.text('业务导航')} data-navigation-primary>
           {meta.scope === 'admin' && <div className={styles.caption}>{i18n.text('系统管理')}</div>}

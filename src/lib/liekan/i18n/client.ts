@@ -34,9 +34,30 @@ export function useLiekanI18n() {
   return { ...formatter(locale), english: formatter('en-US') };
 }
 
-export function useLiekanPageTitle(title: string) {
-  const { locale, system } = useLiekanI18n();
+export function useLiekanPageTitle(title: string, dashboardName?: string) {
+  const { system } = useLiekanI18n();
+  const currentTitle = `${system(title)} | ${dashboardName ?? liekanProduct.name}`;
+  const hasDashboardTitle = dashboardName !== undefined;
   useEffect(() => {
-    document.title = `${system(title)} | ${liekanProduct.name}`;
-  }, [title, locale]);
+    const syncTitle = () => {
+      if (document.title !== currentTitle) document.title = currentTitle;
+    };
+    syncTitle();
+    if (!hasDashboardTitle) return;
+
+    // Next can stream a title into the body after the dashboard has rendered.
+    const observer = new MutationObserver(() => {
+      syncTitle();
+      watchTitle();
+    });
+    function watchTitle() {
+      observer.disconnect();
+      observer.observe(document.head, { childList: true });
+      observer.observe(document.body, { childList: true });
+      const node = document.querySelector('head > title, body > title');
+      if (node) observer.observe(node, { childList: true, subtree: true, characterData: true });
+    }
+    watchTitle();
+    return () => observer.disconnect();
+  }, [currentTitle, hasDashboardTitle]);
 }

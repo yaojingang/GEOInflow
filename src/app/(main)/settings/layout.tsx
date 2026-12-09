@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { dashboardTitleBrand } from '@/lib/liekan/upstream/dashboard-branding';
 import { SettingsLayout } from './SettingsLayout';
 
 export default function ({ children }) {
@@ -9,9 +10,7 @@ export default function ({ children }) {
   return <SettingsLayout>{children}</SettingsLayout>;
 }
 
-export const metadata: Metadata = {
-  title: {
-    template: '%s | Settings | GEOInflow',
-    default: 'Settings | GEOInflow',
-  },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const name = await dashboardTitleBrand();
+  return { title: { template: `%s | Settings | ${name}`, default: 'Settings' } };
+}

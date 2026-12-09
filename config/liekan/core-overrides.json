@@ -1757,7 +1757,7 @@
     },
     {
       "path": "src/app/(main)/App.tsx",
-      "purpose": "Liekan release, branding or compatibility integration; account calendar preferences and Today defaults",
+      "purpose": "Liekan release, configurable dashboard branding and account calendar preferences",
       "tests": [
         "pnpm liekan:verify",
         "Liekan Docker and visual acceptance",
@@ -1791,7 +1791,7 @@
     },
     {
       "path": "src/app/(main)/admin/layout.tsx",
-      "purpose": "Liekan browser title for retained management pages",
+      "purpose": "Configurable Liekan dashboard browser title for retained admin pages",
       "owner": "Liekan branding",
       "constraint": "Change display metadata only; preserve layout and authorization",
       "verification": "Production build and browser title readback",
@@ -1857,7 +1857,7 @@
     },
     {
       "path": "src/app/(main)/layout.tsx",
-      "purpose": "Liekan release, branding or compatibility integration",
+      "purpose": "Resolve the instance dashboard name for server metadata and the signed-in app shell",
       "tests": [
         "pnpm liekan:verify",
         "Liekan Docker and visual acceptance"
@@ -1902,7 +1902,7 @@
     },
     {
       "path": "src/app/(main)/settings/layout.tsx",
-      "purpose": "Liekan browser title for retained management pages",
+      "purpose": "Configurable Liekan dashboard browser title for retained account settings",
       "owner": "Liekan branding",
       "constraint": "Change display metadata only; preserve layout and authorization",
       "verification": "Production build and browser title readback",
@@ -2031,7 +2031,7 @@
     },
     {
       "path": "src/app/(main)/websites/[websiteId]/layout.tsx",
-      "purpose": "Liekan browser title for retained management pages, including the single-suffix default so the parent template does not double the product name",
+      "purpose": "Configurable Liekan dashboard browser title for website pages, with a suffix-free default for the parent template",
       "owner": "Liekan branding",
       "constraint": "Change display metadata only; preserve layout, parallel modal slots and authorization; title.default must stay suffix-free because (main) reapplies its template",
       "verification": "Production build and browser title readback",
@@ -5068,6 +5068,14 @@
       "owner": "Liekan upstream compatibility",
       "constraint": "Preserve saved board records, rendering semantics, mixed-board sources and native contracts; narrow permissions to effective fixed-board sources",
       "removalCondition": "Remove when upstream resource scope resolution matches its rendering and regression checks pass"
+    },
+    {
+      "path": "src/instrumentation-client.ts",
+      "purpose": "Install handling for intentionally cancelled browser reads before the Next.js error overlay",
+      "tests": ["src/lib/liekan/upstream/request-pool.test.ts"],
+      "owner": "Liekan interface integration",
+      "constraint": "Handle only cancellation reasons issued by Liekan read controllers and preserve other browser errors",
+      "removalCondition": "Remove when fetch observers no longer surface duplicate rejections from cancelled reads"
     },
     {
       "path": "src/lib/boards.ts",
