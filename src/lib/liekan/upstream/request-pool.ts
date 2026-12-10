@@ -1,5 +1,7 @@
 'use client';
 
+import { cancelBrowserRead } from './browser-read-cancellation';
+
 export type RequestPriority = 'foreground' | 'prefetch';
 const promotions = new WeakMap<AbortSignal, Set<() => void>>();
 export function promoteRequestConsumer(signal: AbortSignal) {
@@ -94,7 +96,7 @@ export class RequestPool {
         if (signal) promotions.get(signal)?.delete(promote);
         if (--current.consumers === 0) {
           if (this.flights.get(key) === current) this.flights.delete(key);
-          if (cancelled) current.controller.abort();
+          if (cancelled) cancelBrowserRead(current.controller);
         }
         return true;
       };

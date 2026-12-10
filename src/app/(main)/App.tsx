@@ -13,6 +13,7 @@ import {
   useTwoFactorStatusQuery,
 } from '@/components/hooks';
 import { isLiekanRoute, isWebsiteLanding } from '@/components/liekan/data';
+import { DashboardBrandingProvider } from '@/components/liekan/DashboardBranding';
 import { LiekanShell } from '@/components/liekan/LiekanShell';
 import { FeatureApp, canRenderFeatureRoute } from '@/components/liekan/features/FeatureApp';
 import { AccountPreferencesBoundary } from '@/components/liekan/features/AccountPreferencesBoundary';
@@ -22,7 +23,7 @@ import { LAST_TEAM_CONFIG } from '@/lib/constants';
 import { removeItem, setItem } from '@/lib/storage';
 import { UpdateNotice } from './UpdateNotice';
 
-export function App({ children }) {
+export function App({ children, initialBrandName }) {
   const { user, isLoading, error } = useLoginQuery();
   const config = useConfig();
   const { pathname, router, teamId, query } = useNavigation();
@@ -140,9 +141,13 @@ export function App({ children }) {
       )}
     </>
   );
-  return needsTwoFactorSetup ? (
-    content
-  ) : (
-    <AccountPreferencesBoundary key={user.id}>{content}</AccountPreferencesBoundary>
+  return (
+    <DashboardBrandingProvider key={user.id} userId={user.id} initialName={initialBrandName}>
+      {needsTwoFactorSetup ? (
+        content
+      ) : (
+        <AccountPreferencesBoundary>{content}</AccountPreferencesBoundary>
+      )}
+    </DashboardBrandingProvider>
   );
 }

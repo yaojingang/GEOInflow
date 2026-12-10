@@ -58,6 +58,7 @@ import { managementLabels } from '@/lib/liekan/contracts/management';
 import { Chart } from './Chart';
 import { useAction, useData, useFeature } from './context';
 import { CrawlerDisplaySettings } from './CrawlerDisplaySettings';
+import { DashboardBrandingSettings } from './DashboardBrandingSettings';
 import {
   Badge,
   Body,
@@ -1229,8 +1230,13 @@ function WebsiteSettings() {
                   </Body>
                 </Panel>
               </div>
-              <CrawlerDisplaySettings key={`${site.id}:${c.user.id}`} manage={manage} />
-              <InstallationEntry key={`${site.id}:${c.user.id}`} site={site} browser={install} />
+              {c.user.isAdmin && <DashboardBrandingSettings />}
+              <CrawlerDisplaySettings key={`display:${site.id}:${c.user.id}`} manage={manage} />
+              <InstallationEntry
+                key={`installation:${site.id}:${c.user.id}`}
+                site={site}
+                browser={install}
+              />
             </>
           ) : section === 'install' ? (
             <Installation

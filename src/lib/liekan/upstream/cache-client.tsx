@@ -22,6 +22,7 @@ import {
   stableBusinessKey,
   uniqueCacheResources,
 } from './cache-policy';
+import { cancelBrowserRead } from './browser-read-cancellation';
 import {
   aggregateReadFailure,
   monotonicNow,
@@ -592,7 +593,7 @@ export class BrowserSnapshotCache {
   }
   invalidate(broadcast = true) {
     this.generation++;
-    this.abort.abort();
+    cancelBrowserRead(this.abort);
     this.stopSave?.();
     clearTimeout(this.saveTimer);
     this.verified.clear();
@@ -610,7 +611,7 @@ export class BrowserSnapshotCache {
   dispose() {
     this.stopSave?.();
     clearTimeout(this.saveTimer);
-    this.abort.abort();
+    cancelBrowserRead(this.abort);
   }
 }
 

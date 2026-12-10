@@ -1,19 +1,18 @@
 import type { Metadata } from 'next';
 import { Suspense } from 'react';
 import { App } from './App';
-import { liekanProduct } from '@/lib/liekan/contracts/product';
+import { dashboardTitleBrand } from '@/lib/liekan/upstream/dashboard-branding';
 
-export default function ({ children }) {
+export default async function ({ children }) {
+  const initialBrandName = await dashboardTitleBrand();
   return (
     <Suspense>
-      <App>{children}</App>
+      <App initialBrandName={initialBrandName}>{children}</App>
     </Suspense>
   );
 }
 
-export const metadata: Metadata = {
-  title: {
-    template: `%s | ${liekanProduct.name}`,
-    default: liekanProduct.name,
-  },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const name = await dashboardTitleBrand();
+  return { title: { template: `%s | ${name}`, default: name } };
+}

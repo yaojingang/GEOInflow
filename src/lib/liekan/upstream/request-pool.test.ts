@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import '@/instrumentation-client';
 import { RequestPool } from './request-pool';
 
 describe('overlapping browser reads', () => {
@@ -80,6 +81,42 @@ describe('overlapping browser reads', () => {
     caller.abort();
     expect(await result).toBe('AbortError');
     expect(shared.aborted).toBe(true);
+  });
+  it('keeps expected fetch aborts out of the global error handler', async () => {
+    const pool = new RequestPool();
+    const caller = new AbortController();
+    const forwardToOverlay = vi.fn();
+    window.addEventListener('unhandledrejection', forwardToOverlay);
+    let shared!: AbortSignal;
+    try {
+      const result = pool.read(
+        'cancel-observed-fetch',
+        signal =>
+          new Promise((_, reject) => {
+            shared = signal;
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          }),
+        caller.signal,
+      );
+      const cancelled = expect(result).rejects.toMatchObject({ name: 'AbortError' });
+      await Promise.resolve();
+      caller.abort();
+      await cancelled;
+
+      const rejection = (reason: unknown) =>
+        Object.assign(new Event('unhandledrejection', { cancelable: true }), { reason });
+      const owned = rejection(shared.reason);
+      expect(window.dispatchEvent(owned)).toBe(false);
+      expect(forwardToOverlay).not.toHaveBeenCalled();
+
+      const otherAbort = rejection(new DOMException(shared.reason.message, 'AbortError'));
+      const failure = rejection(new TypeError('Network failed'));
+      expect(window.dispatchEvent(otherAbort)).toBe(true);
+      expect(window.dispatchEvent(failure)).toBe(true);
+      expect(forwardToOverlay.mock.calls).toEqual([[otherAbort], [failure]]);
+    } finally {
+      window.removeEventListener('unhandledrejection', forwardToOverlay);
+    }
   });
   it('queues large dashboards without rejecting reads and limits active network requests', async () => {
     const pool = new RequestPool(6);

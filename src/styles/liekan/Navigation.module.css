@@ -50,11 +50,18 @@
   font-size: 14.5px;
   font-weight: 700;
 }
-.brand img {
+.brandIcon {
   width: 32px;
   height: 32px;
+  flex-shrink: 0;
   border-radius: 10px;
   box-shadow: 0 4px 14px -4px #0f62fe8c;
+}
+.brandWordmark {
+  display: block;
+  max-width: 100%;
+  max-height: 36px;
+  object-fit: contain;
 }
 .brand small {
   display: block;
@@ -64,8 +71,47 @@
   font-weight: 600;
   margin-top: 2px;
 }
-.brand span {
+.brandText {
   min-width: 0;
+}
+.brandName {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.brandPreview {
+  width: min(100%, 228px);
+  box-sizing: border-box;
+  background: #fff;
+  border: 1px solid #e9ecf1;
+  border-radius: 8px;
+}
+.brandFields {
+  align-items: start;
+}
+.brandUploadRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.brandUpload {
+  position: relative;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.brandUpload input {
+  min-height: 0;
+  padding: 0;
+}
+.brandUpload:focus-within :global(.btn) {
+  outline: 2px solid #0f62fe;
+  outline-offset: 2px;
+}
+.brandFileName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .sidebar svg,
