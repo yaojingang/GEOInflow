@@ -2,6 +2,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
+  withPublishedRegistry: vi.fn(async (work: () => unknown) => work()),
   transaction: vi.fn(),
   user: vi.fn(),
   apiKey: vi.fn(),
@@ -18,7 +19,7 @@ vi.mock('@/lib/liekan/upstream/server', async () => ({
   LiekanError: (await import('@/lib/liekan/upstream/errors')).LiekanError,
 }));
 vi.mock('@/lib/liekan/upstream/crawler-registry-context', () => ({
-  withPublishedRegistry: (work: any) => work(),
+  withPublishedRegistry: h.withPublishedRegistry,
 }));
 vi.mock('@/lib/liekan/crawlers/published', () => ({ getPublishedCatalog: () => null }));
 vi.mock('@/lib/liekan/upstream/cache-context', () => ({
@@ -52,6 +53,7 @@ const token = (extra = {}) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.withPublishedRegistry.mockImplementation(async work => work());
   vi.stubEnv('DATABASE_URL', 'postgresql://test:test@localhost/test?schema=account_route_test');
   vi.stubEnv('APP_SECRET', 'account-preferences-route-test');
   h.user.mockImplementation(async () => ({
@@ -113,6 +115,31 @@ it('GET returns a no-store default response for a complete password-authenticate
     updatedAt: null,
   });
 });
+
+it.each(['GET', 'POST', 'PATCH'] as const)(
+  '%s completes when the crawler catalog is unavailable',
+  async method => {
+    h.withPublishedRegistry.mockRejectedValue(new Error('Catalog initialization is unavailable'));
+    h.tx.$queryRawUnsafe.mockImplementation(async (sql: string) =>
+      sql.includes('FROM "user"')
+        ? [{ user_id: actorId }]
+        : [
+            {
+              country_code: 'JP',
+              timezone: 'Asia/Tokyo',
+              date_range: '0day',
+              confirmed_at: new Date('2026-10-20T00:00:00Z'),
+              updated_at: new Date('2026-10-20T00:00:00Z'),
+            },
+          ],
+    );
+    const response = await methods[method](request(method, undefined, token()));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(await response.json()).toMatchObject({ timezone: 'Asia/Tokyo', configured: true });
+    expect(h.withPublishedRegistry).not.toHaveBeenCalled();
+  },
+);
 
 it.each(['POST', 'PATCH'] as const)(
   '%s enforces bounded JSON and rejects extra fields',

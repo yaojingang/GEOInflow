@@ -33,6 +33,7 @@ export async function api(
   work: () => Promise<unknown>,
   headers: () => Record<string, string> = () => ({}),
   request?: Request,
+  useCatalog = true,
 ) {
   return withQueryCacheHeaders(
     async () => {
@@ -45,23 +46,16 @@ export async function api(
           (request.method === 'GET' || /\/(?:exports|export)$/.test(new URL(request.url).pathname))
             ? requested || undefined
             : undefined;
-        return await withPublishedRegistry(async () => {
+        const respond = async () => {
           const value = await work();
-          if (value instanceof Response) {
-            value.headers.set('Cache-Control', 'private, no-store');
-            value.headers.set('X-Liekan-Catalog-Version', getPublishedCatalog()?.version || '');
-            for (const [name, content] of Object.entries(headers()))
-              value.headers.set(name, content);
-            return value;
-          }
-          return Response.json(value, {
-            headers: {
-              'Cache-Control': 'private, no-store',
-              'X-Liekan-Catalog-Version': getPublishedCatalog()?.version || '',
-              ...headers(),
-            },
-          });
-        }, pinned);
+          const response = value instanceof Response ? value : Response.json(value);
+          response.headers.set('Cache-Control', 'private, no-store');
+          if (useCatalog)
+            response.headers.set('X-Liekan-Catalog-Version', getPublishedCatalog()?.version || '');
+          for (const [name, content] of Object.entries(headers())) response.headers.set(name, content);
+          return response;
+        };
+        return await (useCatalog ? withPublishedRegistry(respond, pinned) : respond());
       } catch (error) {
         if (error instanceof AnalyticsRestart || warehouseTransient(error)) throw error;
         const status = error instanceof LiekanError ? error.status : 500;
@@ -101,4 +95,8 @@ export function requestApi(
   headers?: () => Record<string, string>,
 ) {
   return api(work, headers, request);
+}
+
+export function requestApiWithoutCatalog(request: Request, work: () => Promise<unknown>) {
+  return api(work, undefined, request, false);
 }
