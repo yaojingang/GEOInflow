@@ -7,6 +7,7 @@ import { getSalt, hash, secret, uuid } from '@/lib/crypto';
 import { getClientInfo, hasBlockedIp } from '@/lib/detect';
 import { truncateString } from '@/lib/format';
 import { createToken, parseToken } from '@/lib/jwt';
+import { inAppReferralHost } from '@/lib/liekan/contracts/in-app-referrals';
 import {
   collectionAdmission,
   normalizeCollectionOrigin,
@@ -372,6 +373,9 @@ async function collect(request: Request) {
           if (referrerDomain === eventDomain) {
             referrerDomain = undefined;
           }
+        } else if (!utmSource && !utmMedium) {
+          // AI app in-app browsers send no Referer; attribute by the app token in the User-Agent
+          referrerDomain = inAppReferralHost(userAgent);
         }
 
         const eventType = linkId

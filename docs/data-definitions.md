@@ -15,7 +15,7 @@
 | AI 抓取覆盖率 | 所选范围被 AI 请求的目录内 URL ÷ 已导入目录 URL；分母未接入时显示待接入 |
 | 反复抓取 | 所选范围内同 URL 达到 50 次 AI 请求 |
 | AI / 浏览 比值 | AI 请求数 ÷ 浏览 PV，分母为零时无定义 |
-| AI 搜索引荐 | 每次浏览访问的入口 PV 上，优先使用明确 UTM 来源/媒介，再使用 Referer；原始 UTM 与 Referer 随来源证据保留，缺少两类证据时无法完整追溯 |
+| AI 搜索引荐 | 每次浏览访问的入口 PV 上，优先使用明确 UTM 来源/媒介，再使用 Referer；原始 UTM 与 Referer 随来源证据保留；两类证据都缺、但 User-Agent 带 AI App 内置浏览器标识（豆包、元宝、千问、Kimi、Gemini iOS、DeepSeek 桌面端）时，采集时把引荐域名记为该平台域名，其余缺少两类证据的无法完整追溯 |
 | 目标转化次数 | 匹配目标条件的 event_id 次数，同一次访问重复触发目标分别计数；每个目标独立计数。今日转化、每日趋势按匹配事件的发生日期聚合，全站事件次数对多目标重叠的 event_id 去重 |
 | 目标转化率 / 全站率 | 目标率为命中该目标且在窗口内有浏览 PV 的去重 (visit_id, session_id) ÷ 浏览会话；全站、来源、地域的转化率使用任一目标命中的去重浏览会话，重复事件与多目标命中同会话只计一次 |
 | 漏斗 | 复用 Umami 保存的漏斗步骤、时间窗口和匿名访客算法，详情沿用原功能。已保存参数须通过上游参数校验；无效配置显示 unsupported 并提示检查目标配置 |
@@ -35,7 +35,7 @@
 
 今日总请求的排除后缀为 js、mjs、cjs、css、map、avif、webp、png、jpg、jpeg、gif、svg、ico、bmp、tif、tiff、woff、woff2、ttf、otf、eot、mp3、m4a、wav、ogg、mp4、webm、mov、avi，忽略大小写。HTML、PDF、JSON、XML、TXT 等内容文档保留；扩展名后仍有路径片段的 URL 保留。该规则属于扩展名分类，无法证明实际响应的 MIME 类型。
 
-入口字段按 created_at、event_id 的稳定顺序，从每个 (visit_id, session_id) 已存储的首个浏览 PV 同时取值（可早于统计窗口）；后续页面新增 UTM 保持入口归因。平台 UTM 来源仅接受明确别名（ChatGPT/OpenAI、Perplexity、Claude、Gemini、Copilot、豆包 doubao、Kimi、文心 yiyan、DeepSeek，以及 Google、Bing、Baidu、Sogou、360/so、DuckDuckGo、Yahoo）或配置在适配器中的平台域名及其子域名，统一到相应平台域名。email、e-mail、newsletter、sms、social、paid_social、paid-social、display、affiliate、push、banner 媒介优先归入其他引荐；未知 UTM 来源或只有媒介的记录保留原值并归入其他引荐。只有 campaign 时，保留 campaign 证据并使用 Referer；所有来源证据均空时为直接访问。当前、前期、每日和渠道转化共享同一归因规则；sourceEvidence 保留原始 UTM/Referer 的分组证据，原型 UI 列保持原有结构。
+入口字段按 created_at、event_id 的稳定顺序，从每个 (visit_id, session_id) 已存储的首个浏览 PV 同时取值（可早于统计窗口）；后续页面新增 UTM 保持入口归因。平台 UTM 来源仅接受明确别名（ChatGPT/OpenAI、Perplexity、Claude、Gemini、Copilot、豆包 doubao、Kimi、文心 yiyan、DeepSeek，以及 Google、Bing、Baidu、Sogou、360/so、DuckDuckGo、Yahoo）或配置在适配器中的平台域名及其子域名，统一到相应平台域名。email、e-mail、newsletter、sms、social、paid_social、paid-social、display、affiliate、push、banner 媒介优先归入其他引荐；未知 UTM 来源或只有媒介的记录保留原值并归入其他引荐。只有 campaign 时，保留 campaign 证据并使用 Referer；采集时既无 UTM 也无 Referer、User-Agent 带上述 AI App 内置浏览器标识的浏览，引荐域名记为对应平台域名（`src/lib/liekan/contracts/in-app-referrals.ts`），按 Referer 规则归入 AI 搜索引荐；标识只取 App 专有写法，避免误认手机型号。所有来源证据均空时为直接访问。当前、前期、每日和渠道转化共享同一归因规则；sourceEvidence 保留原始 UTM/Referer 的分组证据，原型 UI 列保持原有结构。
 
 跨午夜访问的今日目标事件按事件时间计入今日次数，即使该日没有新 PV。转化率的分母与转化浏览会话采用同一统计窗口，窗口内仅有自定义事件的访问计入次数并不进入该窗口的浏览会话转化率。浏览会话分母为零时，目标率和全站率显示无定义，返回 null 与 empty 状态，目标事件次数仍可用。入口日志已被外部清理时，归因采用数据库内最早可观测 PV。
 
