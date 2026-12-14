@@ -24,6 +24,7 @@ export async function prepareWarehousePageReport(
   p: ReportQuery,
   overviewSnapshot = false,
 ): Promise<PreparedReport | undefined> {
+  if (p.part === 'trend') return undefined;
   const range = reportLogRange(p);
   if (['ai/pages', 'ai/bots', 'ai/overview'].includes(p.resource))
     return prepareWarehouseAiPageReport(website.id, website.domain, p, range);

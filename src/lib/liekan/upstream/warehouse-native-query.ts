@@ -45,6 +45,7 @@ function prepareNativeQuery(query: string, params: Record<string, unknown>, name
     /\b(?:country|region|city)\b|(?:select|,)\s*(?:[a-z_]+\.)?\*/i.test(query),
     nativeWindow(params, name),
     nativeHourlyStats(name, query, params, nativeWindow(params, name)),
+    query,
   );
   // These relations already select the accepted version and deletion fences.
   query = query
@@ -98,12 +99,24 @@ export async function warehouseNativeQuery<T = unknown>(
 ): Promise<T> {
   return withinWarehouseReport(async () => {
     if (!params.websiteId && Array.isArray(params.websiteIds) && _name === 'getWebsiteListCharts') {
-      const rows: unknown[] = [];
-      for (const websiteId of params.websiteIds)
-        rows.push(
-          ...(await warehouseNativeQuery<unknown[]>(query, { ...params, websiteId }, _name)),
-        );
-      return rows as T;
+      const ids = params.websiteIds as string[];
+      const batches: unknown[][] = Array.from({ length: ids.length }, () => []);
+      const concurrency = Math.min(4, Math.max(1, ids.length));
+      let cursor = 0;
+      await Promise.all(
+        Array.from({ length: concurrency }, async () => {
+          for (;;) {
+            const index = cursor++;
+            if (index >= ids.length) return;
+            batches[index] = await warehouseNativeQuery<unknown[]>(
+              query,
+              { ...params, websiteId: ids[index] },
+              _name,
+            );
+          }
+        }),
+      );
+      return batches.flat() as T;
     }
     const prepared = prepareNativeQuery(query, params, _name);
     query = prepared.query;

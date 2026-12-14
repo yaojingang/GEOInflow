@@ -15,7 +15,7 @@ import {
   toV2Timestamp,
   type V2BrowserEventRow,
 } from './ingest';
-import { v2Tables } from './schema';
+import { V2_NON_CONTENT_EXTENSION_PATTERN, v2Tables } from './schema';
 
 export type PgImportStats = {
   logsImported: number;
@@ -285,9 +285,12 @@ export async function purgeV2SiteEpoch(
     v2Tables.sessionData,
     v2Tables.sessionLink,
     v2Tables.logHourAgg,
+    v2Tables.logHourAggV2,
     v2Tables.logPathHourAgg,
     v2Tables.observationHourAgg,
     v2Tables.browserPathHourAgg,
+    v2Tables.visitEntryAgg,
+    v2Tables.visitHourAgg,
     'warehouse_control_projection',
   ];
   for (const table of tables) {
@@ -368,6 +371,133 @@ export async function rebuildV2LogHourAggregates(
         AND toStartOfHour(created_at) = toStartOfHour(parseDateTime64BestEffort({hour_ts:String}, 6, 'UTC'))
         AND _deleted = 0 AND NOT is_self_check
       GROUP BY website_id, epoch, hour, source_id, has_source, path, request_host, host_basis`,
+    query_params: params,
+  });
+
+  await ch.command({
+    query: `ALTER TABLE ${v2Tables.logHourAggV2} DELETE WHERE website_id = {site:UUID} AND epoch = {epoch:UInt64} AND hour = toStartOfHour(parseDateTime64BestEffort({hour_ts:String}, 6, 'UTC')) SETTINGS mutations_sync = 1`,
+    query_params: params,
+  });
+
+  await ch.command({
+    query: `INSERT INTO ${v2Tables.logHourAggV2}
+      SELECT
+        website_id, epoch, toStartOfHour(created_at) AS hour,
+        coalesce(source_id, toUUID('00000000-0000-0000-0000-000000000000')) AS source_id,
+        isNotNull(source_id) AS has_source,
+        bot, vendor, bot_type, coalesce(crawler_id, '') AS crawler_id, verification,
+        ai_eligible, recognition_state,
+        coalesce(classification_version, '') AS classification_version,
+        coalesce(catalog_version, toUUID('00000000-0000-0000-0000-000000000000')) AS catalog_version,
+        isNotNull(catalog_version) AS has_catalog_version,
+        is_self_check, is_unknown_crawler,
+        NOT match(path, '${V2_NON_CONTENT_EXTENSION_PATTERN}') AS is_content_request,
+        toUInt16(intDiv(greatest(status, 0), 100) * 100) AS status_class,
+        countState() AS requests,
+        sumState(toUInt64(status >= 400)) AS abnormal,
+        uniqExactState(path) AS pages,
+        maxState(created_at) AS last_at
+      FROM ${v2Tables.logs} FINAL
+      WHERE website_id = {site:UUID} AND epoch = {epoch:UInt64}
+        AND toStartOfHour(created_at) = toStartOfHour(parseDateTime64BestEffort({hour_ts:String}, 6, 'UTC'))
+        AND _deleted = 0
+      GROUP BY website_id, epoch, hour, source_id, has_source,
+        bot, vendor, bot_type, crawler_id, verification,
+        ai_eligible, recognition_state, classification_version,
+        catalog_version, has_catalog_version, is_self_check,
+        is_unknown_crawler, is_content_request, status_class`,
+    query_params: params,
+  });
+}
+
+/**
+ * Zero-downtime online backfill of extended v2 AggregatingMergeTree tables directly
+ * from existing ch_v2_logs and ch_v2_browser_events facts (optional single-site filter).
+ */
+export async function backfillV2ExtendedAggregates(
+  ch: ClickHouseClient,
+  websiteId?: string,
+): Promise<void> {
+  const siteWhere = websiteId ? 'AND website_id = {site:UUID}' : '';
+  const params = websiteId ? { site: websiteId } : {};
+
+  await ch.command({
+    query: `INSERT INTO ${v2Tables.logHourAggV2}
+      SELECT
+        website_id, epoch, toStartOfHour(created_at) AS hour,
+        coalesce(source_id, toUUID('00000000-0000-0000-0000-000000000000')) AS source_id,
+        isNotNull(source_id) AS has_source,
+        bot, vendor, bot_type, coalesce(crawler_id, '') AS crawler_id, verification,
+        ai_eligible, recognition_state,
+        coalesce(classification_version, '') AS classification_version,
+        coalesce(catalog_version, toUUID('00000000-0000-0000-0000-000000000000')) AS catalog_version,
+        isNotNull(catalog_version) AS has_catalog_version,
+        is_self_check, is_unknown_crawler,
+        NOT match(path, '${V2_NON_CONTENT_EXTENSION_PATTERN}') AS is_content_request,
+        toUInt16(intDiv(greatest(status, 0), 100) * 100) AS status_class,
+        countState() AS requests,
+        sumState(toUInt64(status >= 400)) AS abnormal,
+        uniqExactState(path) AS pages,
+        maxState(created_at) AS last_at
+      FROM ${v2Tables.logs} FINAL
+      WHERE _deleted = 0 ${siteWhere}
+      GROUP BY website_id, epoch, hour, source_id, has_source,
+        bot, vendor, bot_type, crawler_id, verification,
+        ai_eligible, recognition_state, classification_version,
+        catalog_version, has_catalog_version, is_self_check,
+        is_unknown_crawler, is_content_request, status_class`,
+    query_params: params,
+  });
+
+  await ch.command({
+    query: `INSERT INTO ${v2Tables.visitEntryAgg}
+      SELECT
+        website_id, epoch, session_id, visit_id,
+        collection_source, classification,
+        coalesce(normalized_hostname, nullIf(hostname, ''), '') AS effective_hostname,
+        origin_hostname,
+        max(toUInt8(has(quality_reasons, 'bot_check_disabled'))) AS has_bot_check_disabled,
+        min(toUInt8(identity_scope = 'browser' AND identity_available AND classification = 'browser')) AS identity_qualified,
+        min(session_created_at) AS session_created_at,
+        argMinIfState(
+          tuple(referrer_domain, utm_source, utm_medium, utm_campaign, referrer_path, referrer_query, utm_term),
+          tuple(created_at, event_id),
+          toUInt8(event_type NOT IN (2, 5))
+        ) AS entry_state
+      FROM ${v2Tables.browserEvents} FINAL
+      WHERE _deleted = 0 AND event_type IN (1, 2, 5) ${siteWhere}
+      GROUP BY website_id, epoch, session_id, visit_id,
+        collection_source, classification, effective_hostname, origin_hostname`,
+    query_params: params,
+  });
+
+  await ch.command({
+    query: `INSERT INTO ${v2Tables.visitHourAgg}
+      SELECT
+        website_id, epoch, toStartOfHour(created_at) AS hour, session_id, visit_id,
+        collection_source, classification,
+        coalesce(normalized_hostname, nullIf(hostname, ''), '') AS effective_hostname,
+        origin_hostname,
+        max(toUInt8(has(quality_reasons, 'bot_check_disabled'))) AS has_bot_check_disabled,
+        min(toUInt8(identity_scope = 'browser' AND identity_available AND classification = 'browser')) AS identity_qualified,
+        countIfState(toUInt8(event_type NOT IN (2, 5))) AS pv,
+        countIfState(toUInt8(event_type = 2)) AS custom_events,
+        minIfState(created_at, toUInt8(event_type NOT IN (2, 5))) AS min_pv_at,
+        maxIfState(created_at, toUInt8(event_type NOT IN (2, 5))) AS max_pv_at,
+        argMinIfState(
+          tuple(browser, os, device, country, region, city),
+          tuple(created_at, event_id),
+          toUInt8(event_type NOT IN (2, 5))
+        ) AS first_pv_env,
+        argMaxIfState(
+          url_path,
+          tuple(created_at, event_id),
+          toUInt8(event_type = 1)
+        ) AS exit_path
+      FROM ${v2Tables.browserEvents} FINAL
+      WHERE _deleted = 0 AND event_type IN (1, 2, 5) ${siteWhere}
+      GROUP BY website_id, epoch, hour, session_id, visit_id,
+        collection_source, classification, effective_hostname, origin_hostname`,
     query_params: params,
   });
 }

@@ -36,6 +36,7 @@ export {
   WarehouseV2Batcher,
 } from './ingest';
 export {
+  backfillV2ExtendedAggregates,
   importPgToWarehouseV2,
   type PgImportStats,
   purgeV2SiteEpoch,
@@ -66,6 +67,18 @@ export {
   warehouseV2Runtime,
 } from './runtime';
 export {
+  intervalBoundaryHours,
+  isIntegerHourTimezone,
+  splitWindowByClosedUtcHours,
+  type TimeSegment,
+  v2LogHourAggTable,
+  v2LogHourAggWhere,
+  v2MvReadEnabled,
+  v2VisitAggEnabled,
+  type WindowHourSplit,
+} from './mv-routing';
+export {
+  V2_NON_CONTENT_EXTENSION_PATTERN,
   v2Tables,
   v2Views,
   WAREHOUSE_V2_SCHEMA_VERSION,

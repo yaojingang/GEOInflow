@@ -9,7 +9,7 @@
  * 4. Neutral attributes stored on facts so policy/hostname filtering runs at query time without rebuilds.
  */
 
-export const WAREHOUSE_V2_SCHEMA_VERSION = 1;
+export const WAREHOUSE_V2_SCHEMA_VERSION = 2;
 
 export const v2Tables = {
   logs: 'ch_v2_logs',
@@ -21,17 +21,26 @@ export const v2Tables = {
   sessionData: 'ch_v2_session_data',
   sessionLink: 'ch_v2_session_link',
   logHourAgg: 'ch_v2_log_hour_agg',
+  logHourAggV2: 'ch_v2_log_hour_agg_v2',
   logPathHourAgg: 'ch_v2_log_path_hour_agg',
   observationHourAgg: 'ch_v2_observation_hour_agg',
   browserPathHourAgg: 'ch_v2_browser_path_hour_agg',
+  visitEntryAgg: 'ch_v2_visit_entry_agg',
+  visitHourAgg: 'ch_v2_visit_hour_agg',
 } as const;
 
 export const v2Views = {
   logHourAgg: 'mv_v2_log_hour_agg',
+  logHourAggV2: 'mv_v2_log_hour_agg_v2',
   logPathHourAgg: 'mv_v2_log_path_hour_agg',
   observationHourAgg: 'mv_v2_observation_hour_agg',
   browserPathHourAgg: 'mv_v2_browser_path_hour_agg',
+  visitEntryAgg: 'mv_v2_visit_entry_agg',
+  visitHourAgg: 'mv_v2_visit_hour_agg',
 } as const;
+
+export const V2_NON_CONTENT_EXTENSION_PATTERN =
+  '(?i)\\.(js|mjs|cjs|css|map|avif|webp|png|jpg|jpeg|gif|svg|ico|bmp|tif|tiff|woff|woff2|ttf|otf|eot|mp3|m4a|wav|ogg|mp4|webm|mov|avi)$';
 
 export const geoHistoryRowHash = `reinterpretAsUInt128(sipHash128(tuple(
   id,created_at,source_id,path,method,status,user_agent,verification,verification_version,
@@ -199,7 +208,10 @@ export function warehouseV2DDL(): string[] {
       ADD COLUMN IF NOT EXISTS event_revenue Array(Tuple(UUID, String, Decimal(19,4))),
       ADD INDEX IF NOT EXISTS v2_receipt_id client_event_id TYPE bloom_filter(0.01) GRANULARITY 1`,
     `ALTER TABLE ${v2Tables.logs}
-      ADD INDEX IF NOT EXISTS v2_log_identity id TYPE bloom_filter(0.01) GRANULARITY 1`,
+      ADD COLUMN IF NOT EXISTS is_content_request Bool MATERIALIZED NOT match(path, '${V2_NON_CONTENT_EXTENSION_PATTERN}'),
+      ADD INDEX IF NOT EXISTS v2_log_identity id TYPE bloom_filter(0.01) GRANULARITY 1,
+      ADD INDEX IF NOT EXISTS v2_log_path_ngram path TYPE ngrambf_v1(3, 32768, 2, 0) GRANULARITY 4,
+      ADD INDEX IF NOT EXISTS v2_log_ua_ngram user_agent TYPE ngrambf_v1(3, 32768, 2, 0) GRANULARITY 4`,
 
     // 3. Low-frequency detail tables (direct bulk append, queried only on dedicated screens)
     `CREATE TABLE IF NOT EXISTS ${v2Tables.eventData} (
@@ -503,5 +515,182 @@ export function warehouseV2DDL(): string[] {
       created_at DateTime64(6, 'UTC')
     ) ENGINE = MergeTree()
     ORDER BY (website_id, epoch, kind, revision, key)`,
+
+    // 9. Native AggregatingMergeTree: Extended Hourly Log Summary (verification, crawler_id, status_class, content flag)
+    `CREATE TABLE IF NOT EXISTS ${v2Tables.logHourAggV2} (
+      website_id UUID,
+      epoch UInt64,
+      hour DateTime('UTC'),
+      source_id UUID,
+      has_source Bool,
+      bot LowCardinality(String),
+      vendor LowCardinality(String),
+      bot_type LowCardinality(String),
+      crawler_id LowCardinality(String),
+      verification LowCardinality(String),
+      ai_eligible Bool,
+      recognition_state LowCardinality(String),
+      classification_version LowCardinality(String),
+      catalog_version UUID,
+      has_catalog_version Bool,
+      is_self_check Bool,
+      is_unknown_crawler Bool,
+      is_content_request Bool,
+      status_class UInt16,
+      requests AggregateFunction(count),
+      abnormal AggregateFunction(sum, UInt64),
+      pages AggregateFunction(uniqExact, String),
+      last_at AggregateFunction(max, DateTime64(6, 'UTC'))
+    ) ENGINE = AggregatingMergeTree()
+    PARTITION BY toYYYYMM(hour)
+    ORDER BY (
+      website_id, epoch, hour, has_source, source_id, is_self_check,
+      ai_eligible, verification, is_content_request, status_class,
+      bot_type, bot, vendor, crawler_id, recognition_state,
+      classification_version, has_catalog_version, catalog_version, is_unknown_crawler
+    )`,
+
+    `CREATE MATERIALIZED VIEW IF NOT EXISTS ${v2Views.logHourAggV2} TO ${v2Tables.logHourAggV2} AS
+    SELECT
+      website_id,
+      epoch,
+      toStartOfHour(created_at) AS hour,
+      coalesce(source_id, toUUID('00000000-0000-0000-0000-000000000000')) AS source_id,
+      isNotNull(source_id) AS has_source,
+      bot,
+      vendor,
+      bot_type,
+      coalesce(crawler_id, '') AS crawler_id,
+      verification,
+      ai_eligible,
+      recognition_state,
+      coalesce(classification_version, '') AS classification_version,
+      coalesce(catalog_version, toUUID('00000000-0000-0000-0000-000000000000')) AS catalog_version,
+      isNotNull(catalog_version) AS has_catalog_version,
+      is_self_check,
+      is_unknown_crawler,
+      NOT match(path, '${V2_NON_CONTENT_EXTENSION_PATTERN}') AS is_content_request,
+      toUInt16(intDiv(greatest(status, 0), 100) * 100) AS status_class,
+      countState() AS requests,
+      sumState(toUInt64(status >= 400)) AS abnormal,
+      uniqExactState(path) AS pages,
+      maxState(created_at) AS last_at
+    FROM ${v2Tables.logs}
+    WHERE _deleted = 0
+    GROUP BY
+      website_id, epoch, hour, source_id, has_source,
+      bot, vendor, bot_type, crawler_id, verification,
+      ai_eligible, recognition_state, classification_version,
+      catalog_version, has_catalog_version, is_self_check,
+      is_unknown_crawler, is_content_request, status_class`,
+
+    // 10. Native AggregatingMergeTree: Visit Global Entry Attribution (unpartitioned so cross-month visits merge cleanly)
+    `CREATE TABLE IF NOT EXISTS ${v2Tables.visitEntryAgg} (
+      website_id UUID,
+      epoch UInt64,
+      session_id UUID,
+      visit_id UUID,
+      collection_source LowCardinality(String),
+      classification LowCardinality(String),
+      effective_hostname LowCardinality(String),
+      origin_hostname LowCardinality(Nullable(String)),
+      has_bot_check_disabled SimpleAggregateFunction(max, UInt8),
+      identity_qualified SimpleAggregateFunction(min, UInt8),
+      session_created_at SimpleAggregateFunction(min, DateTime64(6, 'UTC')),
+      entry_state AggregateFunction(argMinIf,
+        Tuple(Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(String)),
+        Tuple(DateTime64(6, 'UTC'), UUID), UInt8)
+    ) ENGINE = AggregatingMergeTree()
+    ORDER BY (
+      website_id, epoch, session_id, visit_id,
+      collection_source, classification, effective_hostname, origin_hostname
+    )
+    SETTINGS allow_nullable_key = 1`,
+
+    `CREATE MATERIALIZED VIEW IF NOT EXISTS ${v2Views.visitEntryAgg} TO ${v2Tables.visitEntryAgg} AS
+    SELECT
+      website_id,
+      epoch,
+      session_id,
+      visit_id,
+      collection_source,
+      classification,
+      coalesce(normalized_hostname, nullIf(hostname, ''), '') AS effective_hostname,
+      origin_hostname,
+      max(toUInt8(has(quality_reasons, 'bot_check_disabled'))) AS has_bot_check_disabled,
+      min(toUInt8(identity_scope = 'browser' AND identity_available AND classification = 'browser')) AS identity_qualified,
+      min(session_created_at) AS session_created_at,
+      argMinIfState(
+        tuple(referrer_domain, utm_source, utm_medium, utm_campaign, referrer_path, referrer_query, utm_term),
+        tuple(created_at, event_id),
+        toUInt8(event_type NOT IN (2, 5))
+      ) AS entry_state
+    FROM ${v2Tables.browserEvents}
+    WHERE _deleted = 0 AND event_type IN (1, 2, 5)
+    GROUP BY
+      website_id, epoch, session_id, visit_id,
+      collection_source, classification, effective_hostname, origin_hostname`,
+
+    // 11. Native AggregatingMergeTree: Hourly Visit Window Fragments (preserves exact cross-midnight window semantics)
+    `CREATE TABLE IF NOT EXISTS ${v2Tables.visitHourAgg} (
+      website_id UUID,
+      epoch UInt64,
+      hour DateTime('UTC'),
+      session_id UUID,
+      visit_id UUID,
+      collection_source LowCardinality(String),
+      classification LowCardinality(String),
+      effective_hostname LowCardinality(String),
+      origin_hostname LowCardinality(Nullable(String)),
+      has_bot_check_disabled SimpleAggregateFunction(max, UInt8),
+      identity_qualified SimpleAggregateFunction(min, UInt8),
+      pv AggregateFunction(countIf, UInt8),
+      custom_events AggregateFunction(countIf, UInt8),
+      min_pv_at AggregateFunction(minIf, DateTime64(6, 'UTC'), UInt8),
+      max_pv_at AggregateFunction(maxIf, DateTime64(6, 'UTC'), UInt8),
+      first_pv_env AggregateFunction(argMinIf,
+        Tuple(LowCardinality(String), LowCardinality(Nullable(String)), LowCardinality(Nullable(String)), LowCardinality(Nullable(String)), LowCardinality(Nullable(String)), Nullable(String)),
+        Tuple(DateTime64(6, 'UTC'), UUID), UInt8),
+      exit_path AggregateFunction(argMaxIf, String, Tuple(DateTime64(6, 'UTC'), UUID), UInt8)
+    ) ENGINE = AggregatingMergeTree()
+    PARTITION BY toYYYYMM(hour)
+    ORDER BY (
+      website_id, epoch, hour, session_id, visit_id,
+      collection_source, classification, effective_hostname, origin_hostname
+    )
+    SETTINGS allow_nullable_key = 1`,
+
+    `CREATE MATERIALIZED VIEW IF NOT EXISTS ${v2Views.visitHourAgg} TO ${v2Tables.visitHourAgg} AS
+    SELECT
+      website_id,
+      epoch,
+      toStartOfHour(created_at) AS hour,
+      session_id,
+      visit_id,
+      collection_source,
+      classification,
+      coalesce(normalized_hostname, nullIf(hostname, ''), '') AS effective_hostname,
+      origin_hostname,
+      max(toUInt8(has(quality_reasons, 'bot_check_disabled'))) AS has_bot_check_disabled,
+      min(toUInt8(identity_scope = 'browser' AND identity_available AND classification = 'browser')) AS identity_qualified,
+      countIfState(toUInt8(event_type NOT IN (2, 5))) AS pv,
+      countIfState(toUInt8(event_type = 2)) AS custom_events,
+      minIfState(created_at, toUInt8(event_type NOT IN (2, 5))) AS min_pv_at,
+      maxIfState(created_at, toUInt8(event_type NOT IN (2, 5))) AS max_pv_at,
+      argMinIfState(
+        tuple(browser, os, device, country, region, city),
+        tuple(created_at, event_id),
+        toUInt8(event_type NOT IN (2, 5))
+      ) AS first_pv_env,
+      argMaxIfState(
+        url_path,
+        tuple(created_at, event_id),
+        toUInt8(event_type = 1)
+      ) AS exit_path
+    FROM ${v2Tables.browserEvents}
+    WHERE _deleted = 0 AND event_type IN (1, 2, 5)
+    GROUP BY
+      website_id, epoch, hour, session_id, visit_id,
+      collection_source, classification, effective_hostname, origin_hostname`,
   ];
 }

@@ -108,6 +108,56 @@ export async function rebuildV2BrowserHourAggregates(
       GROUP BY website_id, epoch, hour, hostname, url_path, classification, is_eligible`,
     query_params: params,
   });
+
+  // 3. Rebuild ch_v2_visit_hour_agg for this created_at hour
+  await ch.command({
+    query: `ALTER TABLE ${v2Tables.visitHourAgg} DELETE
+            WHERE website_id = {site:UUID} AND epoch = {epoch:UInt64}
+              AND hour = toStartOfHour(parseDateTime64BestEffort({hour:String}, 6, 'UTC'))
+            SETTINGS mutations_sync = 1`,
+    query_params: params,
+  });
+
+  await ch.command({
+    query: `INSERT INTO ${v2Tables.visitHourAgg}
+      SELECT
+        website_id,
+        epoch,
+        toStartOfHour(created_at) AS hour,
+        session_id,
+        visit_id,
+        collection_source,
+        classification,
+        coalesce(normalized_hostname, nullIf(hostname, ''), '') AS effective_hostname,
+        origin_hostname,
+        max(toUInt8(has(quality_reasons, 'bot_check_disabled'))) AS has_bot_check_disabled,
+        min(toUInt8(identity_scope = 'browser' AND identity_available AND classification = 'browser')) AS identity_qualified,
+        countIfState(toUInt8(event_type NOT IN (2, 5))) AS pv,
+        countIfState(toUInt8(event_type = 2)) AS custom_events,
+        minIfState(created_at, toUInt8(event_type NOT IN (2, 5))) AS min_pv_at,
+        maxIfState(created_at, toUInt8(event_type NOT IN (2, 5))) AS max_pv_at,
+        argMinIfState(
+          tuple(browser, os, device, country, region, city),
+          tuple(created_at, event_id),
+          toUInt8(event_type NOT IN (2, 5))
+        ) AS first_pv_env,
+        argMaxIfState(
+          url_path,
+          tuple(created_at, event_id),
+          toUInt8(event_type = 1)
+        ) AS exit_path
+      FROM ${v2Tables.browserEvents} FINAL
+      WHERE website_id = {site:UUID}
+        AND epoch = {epoch:UInt64}
+        AND created_at >= toStartOfHour(parseDateTime64BestEffort({hour:String}, 6, 'UTC'))
+        AND created_at < toStartOfHour(parseDateTime64BestEffort({hour:String}, 6, 'UTC')) + INTERVAL 1 HOUR
+        AND event_type IN (1, 2, 5)
+        AND _deleted = 0
+      GROUP BY
+        website_id, epoch, hour, session_id, visit_id,
+        collection_source, classification, effective_hostname, origin_hostname`,
+    query_params: params,
+  });
 }
 
 /**
@@ -155,13 +205,14 @@ export async function deleteV2Session(
     query_params: params,
   });
 
-  // Async delete from secondary detail tables
+  // Async delete from secondary detail tables and visit entry attribution table
   const sessionTables = [
     v2Tables.revenue,
     v2Tables.heatmap,
     v2Tables.sessionReplay,
     v2Tables.sessionData,
     v2Tables.sessionLink,
+    v2Tables.visitEntryAgg,
   ];
   for (const table of sessionTables) {
     await ch.command({

@@ -10,8 +10,13 @@ import {
 } from '../warehouse/reporting-relations';
 import { v2NativeRelations, warehouseV2Enabled } from '../warehouse-v2/index';
 
-export function nativeRelations(geography = true, window?: AnalysisWindow, hourly?: string) {
-  if (warehouseV2Enabled()) return v2NativeRelations(hourly);
+export function nativeRelations(
+  geography = true,
+  window?: AnalysisWindow,
+  hourly?: string,
+  referencedSql?: string,
+) {
+  if (warehouseV2Enabled()) return v2NativeRelations(hourly, referencedSql);
   const events =
     analysisWindowRelation(
       'browser',

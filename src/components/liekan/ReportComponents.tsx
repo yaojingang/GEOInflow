@@ -121,6 +121,9 @@ export function ReferenceChart({
   const i18n = useLiekanI18n();
   const loading = useDataLoading();
   const container = useRef<HTMLDivElement>(null);
+  const instanceRef = useRef<any>(undefined);
+  const instanceIdRef = useRef<string | undefined>(undefined);
+  const instanceLocaleRef = useRef<string | undefined>(undefined);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const chart = report?.charts[id];
@@ -136,6 +139,15 @@ export function ReferenceChart({
   ]);
   const hasData =
     !!chart && (chart.series.some(s => s.values.length > 0) || (chart.rows?.length || 0) > 0);
+  const disposeInstance = () => {
+    try {
+      instanceRef.current?.dispose();
+    } catch {}
+    instanceRef.current = undefined;
+    instanceIdRef.current = undefined;
+    instanceLocaleRef.current = undefined;
+  };
+  useEffect(() => disposeInstance, []);
   useEffect(() => {
     setFailed(false);
     const previous = interaction.current;
@@ -150,36 +162,45 @@ export function ReferenceChart({
     interaction.current = retained;
     if (loading || !hasData || !container.current) {
       retained.option = undefined;
+      disposeInstance();
       return;
     }
     let disposed = false;
-    let instance: any;
     let stopLayout: () => void;
-    const cleanup = (remember = false) => {
+    const stopOnly = (remember = false) => {
       stopLayout?.();
       stopLayout = undefined;
       if (!remember) retained.option = undefined;
-      else if (instance) {
+      else if (instanceRef.current) {
         try {
-          retained.option = instance.getOption() ?? retained.option;
+          retained.option = instanceRef.current.getOption() ?? retained.option;
         } catch {
           retained.option = undefined;
         }
       }
-      try {
-        instance?.dispose();
-      } catch {}
-      instance = undefined;
     };
     const fail = () => {
       if (disposed) return;
-      cleanup();
+      stopOnly(false);
+      disposeInstance();
       setFailed(true);
     };
     loadEcharts()
       .then(echarts => {
         if (disposed || !container.current) return;
-        instance = echarts.init(container.current, 'v5');
+        if (
+          instanceRef.current &&
+          (instanceIdRef.current !== id ||
+            instanceLocaleRef.current !== i18n.locale ||
+            instanceRef.current.isDisposed?.())
+        ) {
+          disposeInstance();
+        }
+        const instance =
+          instanceRef.current ??
+          ((instanceIdRef.current = id),
+          (instanceLocaleRef.current = i18n.locale),
+          (instanceRef.current = echarts.init(container.current, 'v5')));
         const places = report?.meta?.geography?.charts?.[id];
         const displayChart =
           places && i18n.locale === 'en-US'
@@ -224,7 +245,7 @@ export function ReferenceChart({
       .catch(fail);
     return () => {
       disposed = true;
-      cleanup(true);
+      stopOnly(true);
     };
   }, [
     id,

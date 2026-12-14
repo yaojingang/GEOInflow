@@ -154,23 +154,23 @@ export function pruneBrowserClient(client: PersistedClient, now: number): Persis
           },
         },
       };
-      return encoder.encode(JSON.stringify(next)).byteLength <= browserCacheLimits.resultBytes
-        ? [next]
-        : [];
+      const size = encoder.encode(JSON.stringify(next)).byteLength;
+      return size <= browserCacheLimits.resultBytes ? [{ query: next, size }] : [];
     })
     .sort(
       (a, b) =>
-        Number((b.meta.browserCache as Envelope).accessedAt) -
-        Number((a.meta.browserCache as Envelope).accessedAt),
+        Number((b.query.meta.browserCache as Envelope).accessedAt) -
+        Number((a.query.meta.browserCache as Envelope).accessedAt),
     );
   let bytes = 0;
-  const bounded = queries.filter((query, index) => {
-    const size = encoder.encode(JSON.stringify(query)).byteLength;
-    if (index >= browserCacheLimits.entries || bytes + size > browserCacheLimits.bytes - 2048)
-      return false;
-    bytes += size;
-    return true;
-  });
+  const bounded = queries
+    .filter(({ size }, index) => {
+      if (index >= browserCacheLimits.entries || bytes + size > browserCacheLimits.bytes - 2048)
+        return false;
+      bytes += size;
+      return true;
+    })
+    .map(({ query }) => query);
   return { ...client, clientState: { mutations: [], queries: bounded } };
 }
 

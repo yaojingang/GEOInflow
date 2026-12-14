@@ -166,6 +166,53 @@ export async function buildReport(
     fullTableExport,
     comparisonBoundary,
   };
+  const trendOnly =
+    pageOnly === true &&
+    p.part === 'trend' &&
+    (p.resource === 'overview' || p.resource === 'human/overview');
+  const emptyHumanFacts = {
+    totals: { pageviews: 0, visitors: 0, visits: 0, bounces: 0, totaltime: 0 },
+    daily: [],
+    geo: [],
+    sources: [],
+    environment: [],
+    pages: [],
+    heatmap: [],
+    goals: [],
+    converted: { count: 0, events: 0 },
+    journeys: [],
+    exits: [],
+    dailySources: [],
+    newVisitors: 0,
+    dailyConversions: [],
+    previousSources: [],
+    sourceEvidence: [],
+    funnel: null,
+  };
+  const emptyLogFacts = {
+    summary: {
+      requests: 0,
+      ai: 0,
+      pages: 0,
+      abnormal: 0,
+      classificationVersions: 0,
+      legacyRequests: 0,
+      unclassifiedRequests: 0,
+    },
+    catalog: [],
+    latest: null,
+    connected: false,
+    daily: [],
+    bots: [],
+    pages: [],
+    statuses: [],
+    hours: [],
+    recent: [],
+    totalLogs: 0,
+    nextCursor: '',
+    previousCursor: '',
+    previousBots: [],
+  };
   const [
     rawHuman,
     rawLogs,
@@ -177,69 +224,81 @@ export async function buildReport(
     plotFacts,
     plotLogs,
   ] = await Promise.all([
-    prepared?.human ??
-      module(
-        'human',
-        start,
-        end,
-        {
-          timezone: p.timezone,
-          fields: parts?.human,
-          crawlerContext: pageOnly === true && p.resource.startsWith('ai/'),
-        },
-        () =>
-          getHumanFacts(
+    trendOnly
+      ? Promise.resolve(emptyHumanFacts)
+      : prepared?.human ??
+        module(
+          'human',
+          start,
+          end,
+          {
+            timezone: p.timezone,
+            fields: parts?.human,
+            crawlerContext: pageOnly === true && p.resource.startsWith('ai/'),
+          },
+          () =>
+            getHumanFacts(
+              website.id,
+              start,
+              end,
+              p.timezone,
+              parts?.human as readonly HumanFact[],
+              undefined,
+              { crawlerContext: pageOnly === true && p.resource.startsWith('ai/') },
+            ),
+        ),
+    trendOnly
+      ? Promise.resolve(emptyLogFacts)
+      : prepared?.logs ??
+        module('logs', start, end, logConditions, () =>
+          getLogFacts(
             website.id,
             start,
             end,
             p.timezone,
-            parts?.human as readonly HumanFact[],
-            undefined,
-            { crawlerContext: pageOnly === true && p.resource.startsWith('ai/') },
+            p.page,
+            p.filter,
+            p.search,
+            p.cursor,
+            p.seek,
+            parts?.logs,
+            p,
+            fullTableExport,
+            comparisonBoundary,
           ),
-      ),
-    prepared?.logs ??
-      module('logs', start, end, logConditions, () =>
-        getLogFacts(
-          website.id,
-          start,
-          end,
-          p.timezone,
-          p.page,
-          p.filter,
-          p.search,
-          p.cursor,
-          p.seek,
-          parts?.logs,
-          p,
-          fullTableExport,
-          comparisonBoundary,
         ),
-      ),
     timeReportQuery('settings', () => getSettings(website.id)),
-    prepared?.todayLogs ??
-      (!prepared?.sharedTodayRequests && needed('overview', 'logs') && (!clock || now > +todayStart)
-        ? timeReportQuery('today-logs', () =>
-            getLogToday(website.id, todayStart, new Date(Math.max(+todayStart, now))),
-          )
-        : Promise.resolve({ requests: 0, accepted: 0, abnormal: 0 })),
-    prepared?.todayConversions ??
-      (needed('overview', 'conversions') && (!clock || now > +todayStart)
-        ? timeReportQuery('today-conversions', () =>
-            getHumanConversions(
-              website.id,
-              todayStart,
-              new Date(Math.max(+todayStart, now)),
-              p.timezone,
-            ),
-          )
-        : Promise.resolve(0)),
-    needed('content')
-      ? timeReportQuery('content-impact', () => getContentImpact(website.id, start, end, p))
-      : Promise.resolve([]),
-    needed('ai/overview')
-      ? timeReportQuery('monthly-ai', () => getMonthlyAiShare(website.id, end, p.timezone, p))
-      : Promise.resolve([]),
+    trendOnly
+      ? Promise.resolve({ requests: 0, accepted: 0, abnormal: 0 })
+      : prepared?.todayLogs ??
+        (!prepared?.sharedTodayRequests && needed('overview', 'logs') && (!clock || now > +todayStart)
+          ? timeReportQuery('today-logs', () =>
+              getLogToday(website.id, todayStart, new Date(Math.max(+todayStart, now))),
+            )
+          : Promise.resolve({ requests: 0, accepted: 0, abnormal: 0 })),
+    trendOnly
+      ? Promise.resolve(0)
+      : prepared?.todayConversions ??
+        (needed('overview', 'conversions') && (!clock || now > +todayStart)
+          ? timeReportQuery('today-conversions', () =>
+              getHumanConversions(
+                website.id,
+                todayStart,
+                new Date(Math.max(+todayStart, now)),
+                p.timezone,
+              ),
+            )
+          : Promise.resolve(0)),
+    trendOnly
+      ? Promise.resolve([])
+      : needed('content')
+        ? timeReportQuery('content-impact', () => getContentImpact(website.id, start, end, p))
+        : Promise.resolve([]),
+    trendOnly
+      ? Promise.resolve([])
+      : needed('ai/overview')
+        ? timeReportQuery('monthly-ai', () => getMonthlyAiShare(website.id, end, p.timezone, p))
+        : Promise.resolve([]),
     (prepared?.browserBins && +plotStart === +start ? prepared.browserBins : undefined) ??
       (needed('overview', 'human/overview')
         ? module(
@@ -293,9 +352,20 @@ export async function buildReport(
   const t = h.totals;
   const catalogCount = prepared?.catalogCount ?? l.catalog.length;
   const identityReady = identityUsable(t.population);
-  const humanState: DataState = t.pageviews ? 'available' : 'empty',
-    logState: DataState =
-      (l.connected ?? Boolean(l.latest))
+  const humanState: DataState = trendOnly
+      ? plotHuman.length
+        ? 'available'
+        : 'empty'
+      : t.pageviews
+        ? 'available'
+        : 'empty',
+    logState: DataState = trendOnly
+      ? plotLogs.length
+        ? 'available'
+        : settings.logsConfigured
+          ? 'empty'
+          : 'not_connected'
+      : (l.connected ?? Boolean(l.latest))
         ? l.summary.requests
           ? 'available'
           : 'empty'
