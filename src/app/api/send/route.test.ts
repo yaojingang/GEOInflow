@@ -499,6 +499,56 @@ describe('eventType selection ladder', () => {
 });
 
 describe('event url and referrer parsing', () => {
+  test('attributes an AI app in-app browser without Referer to the platform host', async () => {
+    getClientInfoMock.mockResolvedValue({
+      ...defaultClientInfo,
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 14; wv) Chrome/116.0 Mobile Safari/537.36 AppName/doubao',
+    } as any);
+    await callPOST({
+      type: 'event',
+      payload: { website: WEBSITE_ID, hostname: 'example.com', url: '/pricing' },
+    });
+
+    const arg = saveEventMock.mock.calls[0][0] as Record<string, any>;
+    expect(arg.referrerDomain).toBe('doubao.com');
+  });
+
+  test('keeps Referer and UTM evidence ahead of the in-app User-Agent', async () => {
+    getClientInfoMock.mockResolvedValue({
+      ...defaultClientInfo,
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 14; wv) Chrome/116.0 Mobile Safari/537.36 AppName/doubao',
+    } as any);
+    await callPOST({
+      type: 'event',
+      payload: {
+        website: WEBSITE_ID,
+        hostname: 'example.com',
+        url: '/a',
+        referrer: 'https://www.google.com/',
+      },
+    });
+    await callPOST({
+      type: 'event',
+      payload: { website: WEBSITE_ID, hostname: 'example.com', url: '/b?utm_source=newsletter' },
+    });
+
+    expect((saveEventMock.mock.calls[0][0] as Record<string, any>).referrerDomain).toBe(
+      'google.com',
+    );
+    expect((saveEventMock.mock.calls[1][0] as Record<string, any>).referrerDomain).toBeUndefined();
+  });
+
+  test('leaves ordinary direct visits without a referrer domain', async () => {
+    await callPOST({
+      type: 'event',
+      payload: { website: WEBSITE_ID, hostname: 'example.com', url: '/' },
+    });
+
+    expect((saveEventMock.mock.calls[0][0] as Record<string, any>).referrerDomain).toBeUndefined();
+  });
+
   test('extracts url path, query, domain and referrer fields', async () => {
     await callPOST({
       type: 'event',
