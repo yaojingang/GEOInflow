@@ -32869,6 +32869,7 @@ export interface operations {
         overviewVersion?: string;
         /** @description Page number, starting at 1. */
         page?: number;
+        part?: 'trend';
         refresh?: '1';
         reportVersion?: string;
         resource?:
@@ -33456,6 +33457,7 @@ export interface operations {
         overviewVersion?: string;
         /** @description Page number, starting at 1. */
         page?: number;
+        part?: 'trend';
         refresh?: '0' | '1';
         reportVersion?: string;
         resource:
@@ -34060,6 +34062,7 @@ export interface operations {
         keywordStatusVersion?: '2';
         /** @description Page number, starting at 1. */
         page?: number;
+        part?: 'trend';
         refresh?: '1';
         resource:
           | 'overview'
