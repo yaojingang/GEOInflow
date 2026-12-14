@@ -123,6 +123,7 @@ export function ReferenceChart({
   const container = useRef<HTMLDivElement>(null);
   const instanceRef = useRef<any>(undefined);
   const instanceIdRef = useRef<string | undefined>(undefined);
+  const instanceLocaleRef = useRef<string | undefined>(undefined);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const chart = report?.charts[id];
@@ -144,6 +145,7 @@ export function ReferenceChart({
     } catch {}
     instanceRef.current = undefined;
     instanceIdRef.current = undefined;
+    instanceLocaleRef.current = undefined;
   };
   useEffect(() => disposeInstance, []);
   useEffect(() => {
@@ -188,13 +190,16 @@ export function ReferenceChart({
         if (disposed || !container.current) return;
         if (
           instanceRef.current &&
-          (instanceIdRef.current !== id || instanceRef.current.isDisposed?.())
+          (instanceIdRef.current !== id ||
+            instanceLocaleRef.current !== i18n.locale ||
+            instanceRef.current.isDisposed?.())
         ) {
           disposeInstance();
         }
         const instance =
           instanceRef.current ??
           ((instanceIdRef.current = id),
+          (instanceLocaleRef.current = i18n.locale),
           (instanceRef.current = echarts.init(container.current, 'v5')));
         const places = report?.meta?.geography?.charts?.[id];
         const displayChart =
