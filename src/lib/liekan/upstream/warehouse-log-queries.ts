@@ -17,7 +17,16 @@ import {
   reportingLogRelation,
   websiteEventRelation,
 } from '../warehouse/reporting-relations';
-import { v2Tables, warehouseV2Enabled } from '../warehouse-v2/index';
+import {
+  intervalBoundaryHours,
+  isIntegerHourTimezone,
+  splitWindowByClosedUtcHours,
+  v2LogHourAggTable,
+  v2LogHourAggWhere,
+  v2MvReadEnabled,
+  v2Tables,
+  warehouseV2Enabled,
+} from '../warehouse-v2/index';
 import { dashboardClock } from './dashboard-clock';
 import { LiekanError } from './errors';
 import { logInputConnectedSql } from './log-input';
@@ -317,6 +326,32 @@ export async function warehousePlotLogs(
       ]),
       async () => {
         if (!(await warehouseLogWindowHasFacts(id, start, end, endExclusive))) return [];
+        if (warehouseV2Enabled() && v2MvReadEnabled() && isIntegerHourTimezone(timezone, +start, +end)) {
+          const split = splitWindowByClosedUtcHours(+start, +end, endExclusive);
+          const meta = await warehouseReportMetadata(id);
+          const bisected = intervalBoundaryHours(meta.intervals);
+          const hasBisected = bisected.some(h => h >= split.closedStartMs && h < split.closedEndMs);
+          if (split.hasClosedHours && split.rawEdges.length === 0 && !hasBisected) {
+            return warehouseNumbers(
+              await warehouseReportQuery<LogTrendRow>(
+                id,
+                `SELECT formatDateTime(a.hour,'${hour ? trendHourFormat : '%Y-%m-%d'}',{timezone:String}) AS day,
+                  a.bot AS bot, a.bot_type AS type,
+                  countMerge(a.requests) AS count,
+                  countMergeIf(a.requests, a.ai_eligible) AS aiRequests
+                FROM ${v2LogHourAggTable()} a
+                WHERE ${v2LogHourAggWhere(metrics, 'a')}
+                GROUP BY day, bot, type ORDER BY day`,
+                {
+                  ...range(start, end, timezone),
+                  mvStart: warehouseTime(new Date(split.closedStartMs)),
+                  mvEnd: warehouseTime(new Date(split.closedEndMs)),
+                },
+                { traceStage: 'log-trend' },
+              ),
+            );
+          }
+        }
         return warehouseNumbers(
           await warehouseReportQuery<LogTrendRow>(
             id,
@@ -352,14 +387,40 @@ export async function warehouseMonthlyAiShare(
       metrics.crawlerIdentityScope,
       metrics.crawlerMetricsVersion,
     ]),
-    async () =>
-      warehouseNumbers(
+    async () => {
+      if (warehouseV2Enabled() && v2MvReadEnabled() && isIntegerHourTimezone(timezone, +start, +end)) {
+        const endExclusive = metrics.crawlerMetricsVersion === 1;
+        const split = splitWindowByClosedUtcHours(+start, +end, endExclusive);
+        const meta = await warehouseReportMetadata(id);
+        const bisected = intervalBoundaryHours(meta.intervals);
+        const hasBisected = bisected.some(h => h >= split.closedStartMs && h < split.closedEndMs);
+        if (split.hasClosedHours && split.rawEdges.length === 0 && !hasBisected) {
+          return warehouseNumbers(
+            await warehouseReportQuery<{ month: string; total: number; ai: number }>(
+              id,
+              `SELECT formatDateTime(a.hour,'%Y-%m',{timezone:String}) AS month,
+                countMerge(a.requests) AS total,
+                countMergeIf(a.requests, a.ai_eligible) AS ai
+              FROM ${v2LogHourAggTable()} a
+              WHERE ${v2LogHourAggWhere(metrics, 'a')}
+              GROUP BY month ORDER BY month`,
+              {
+                ...range(start, end, timezone),
+                mvStart: warehouseTime(new Date(split.closedStartMs)),
+                mvEnd: warehouseTime(new Date(split.closedEndMs)),
+              },
+            ),
+          );
+        }
+      }
+      return warehouseNumbers(
         await warehouseReportQuery<{ month: string; total: number; ai: number }>(
           id,
           `SELECT formatDateTime(created_at,'%Y-%m',{timezone:String}) AS month,count() AS total,countIf(${crawlerAiSql('l')}) AS ai ${scoped(metrics, ['created_at', 'bot_type', 'ai_eligible'], false, undefined, false, { start: +start, end: +end })} GROUP BY month ORDER BY month`,
           range(start, end, timezone),
         ),
-      ),
+      );
+    },
   );
   return Array.from({ length: 6 }, (_, i) => {
     const label = new Date(Date.UTC(year, month - 6 + i, 1)).toISOString().slice(0, 7);
@@ -493,7 +554,9 @@ export async function warehouseLogQuerySpec(
           ? ` AND ${unknownCrawlerSql('l')}`
           : '';
   const searchCondition = search
-    ? ` AND positionCaseInsensitiveUTF8(arrayStringConcat(arrayFilter(x->x!='',[coalesce(path,''),coalesce(user_agent,''),coalesce(method,''),toString(status),coalesce(ip_masked,''),coalesce(location,''),coalesce(bot,''),coalesce(bot_type,''),
+    ? warehouseV2Enabled()
+      ? ` AND (positionCaseInsensitiveUTF8(path,{search:String})>0 OR positionCaseInsensitiveUTF8(user_agent,{search:String})>0 OR positionCaseInsensitiveUTF8(bot,{search:String})>0 OR positionCaseInsensitiveUTF8(bot_type,{search:String})>0 OR positionCaseInsensitiveUTF8(ip_masked,{search:String})>0 OR positionCaseInsensitiveUTF8(location,{search:String})>0 OR positionCaseInsensitiveUTF8(method,{search:String})>0 OR positionCaseInsensitiveUTF8(toString(status),{search:String})>0 OR positionCaseInsensitiveUTF8(multiIf(verification='verified_range','官方 IP 范围匹配',verification='verified_dns','官方 DNS 双向核验',verification='verified_edge','可信边缘身份核验',verification='range_mismatch','官方范围未匹配','身份未核验'),{search:String})>0)`
+      : ` AND positionCaseInsensitiveUTF8(arrayStringConcat(arrayFilter(x->x!='',[coalesce(path,''),coalesce(user_agent,''),coalesce(method,''),toString(status),coalesce(ip_masked,''),coalesce(location,''),coalesce(bot,''),coalesce(bot_type,''),
       multiIf(verification='verified_range','官方 IP 范围匹配',verification='verified_dns','官方 DNS 双向核验',verification='verified_edge','可信边缘身份核验',verification='range_mismatch','官方范围未匹配','身份未核验')]),' '),{search:String})>0`
     : '';
   const detailBase = `${base}${filterSql}${searchCondition}`;

@@ -111,6 +111,23 @@ describe('recoverable chart runtime', () => {
     await Promise.resolve();
     expect(init).not.toHaveBeenCalled();
   });
+  it('reuses the ECharts instance across data refreshes without intermediate dispose', async () => {
+    const chart = instance();
+    const init = vi.fn().mockReturnValue(chart);
+    runtime.load.mockResolvedValue({ init });
+    const { rerender, unmount } = render(<ReferenceChart id="h1" height={260} report={report} />);
+    await waitFor(() => expect(chart.setOption).toHaveBeenCalledTimes(1));
+    const updated: LiekanReport = {
+      ...report,
+      charts: { h1: { labels: ['当前'], series: [{ name: 'UV', values: [9] }] } },
+    };
+    rerender(<ReferenceChart id="h1" height={260} report={updated} />);
+    await waitFor(() => expect(chart.setOption).toHaveBeenCalledTimes(2));
+    expect(init).toHaveBeenCalledOnce();
+    expect(chart.dispose).not.toHaveBeenCalled();
+    unmount();
+    expect(chart.dispose).toHaveBeenCalledOnce();
+  });
   it('keeps the GEO shell in Chinese when the account changes the document language', () => {
     const previous = document.documentElement.lang;
     try {

@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os';
 import { createWarehouseClient } from './client';
 import { ControlDatabase } from './control-db';
 import { ReadAdmission } from './read-admission';
@@ -21,8 +22,9 @@ export function createWarehouseReader(config: {
   url.username = '';
   url.password = '';
   const db = new ControlDatabase(config.databaseURL);
+  const defaultConcurrency = Math.max(8, Math.min(16, availableParallelism() * 2));
   const admission = new ReadAdmission(
-    Number(process.env.LIEKAN_CH_READ_CONCURRENCY ?? 4),
+    Number(process.env.LIEKAN_CH_READ_CONCURRENCY ?? defaultConcurrency),
     Number(process.env.LIEKAN_CH_READ_WAITING ?? 64),
     Number(process.env.LIEKAN_CH_READ_WAIT_MS ?? 5000),
   );

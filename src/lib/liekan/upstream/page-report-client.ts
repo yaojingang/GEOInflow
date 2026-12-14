@@ -62,6 +62,7 @@ export function pageReportQuery(
       crawlerIdentityScope?: 'all' | 'verified_range' | 'verified_identity';
       crawlerMetricsVersion?: 1;
       chartPeriod?: string;
+      part?: 'trend';
       filter?: string;
       search?: string;
       page?: number;
@@ -121,6 +122,7 @@ export function pageReportQuery(
     );
   if (p.resource === 'logs') queryKey.push(p.readBoundary ?? '');
   if (p.reportVersion || p.overviewVersion) queryKey.push(p.reportVersion ?? p.overviewVersion);
+  if (p.part) queryKey.push(`part:${p.part}`);
   if (p.resource === 'human/geo')
     queryKey.push(JSON.stringify([p.geoSort || 'sessions', p.direction || 'desc']));
   if (p.resource === 'ai/pages' || p.resource === 'ai/bots')
@@ -225,5 +227,11 @@ export function trendReportInput(
 ) {
   const token = { today: '0day', '7d': '7day', '30d': '30day', '24h': '24hour' }[chartPeriod];
   const { dateRange } = readFeatureDateRange(token, '', 0, timezone, 'zh-CN', endAt);
-  return { resource, ...featureDateRange(dateRange, timezone), chartPeriod, timezone };
+  return {
+    resource,
+    ...featureDateRange(dateRange, timezone),
+    chartPeriod,
+    part: 'trend' as const,
+    timezone,
+  };
 }

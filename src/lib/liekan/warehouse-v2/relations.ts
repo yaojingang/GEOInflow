@@ -246,7 +246,7 @@ export function v2QualityAuditRelation(options: FactReadOptions = {}): string {
     ${timeClause})`;
 }
 
-export function v2NativeRelations(hourly?: string): string[] {
+export function v2NativeRelations(hourly?: string, referencedSql?: string): string[] {
   const arrays = [
     'hostname',
     'url_path',
@@ -267,33 +267,79 @@ export function v2NativeRelations(hourly?: string): string[] {
     'event_name',
     'tag',
   ];
-  return [
-    `website_event AS (SELECT *, liekan_country AS country, liekan_region AS region, liekan_city AS city,
+  const entries: readonly [string, string, readonly string[]][] = [
+    [
+      'website_event',
+      `website_event AS (SELECT *, liekan_country AS country, liekan_region AS region, liekan_city AS city,
       liekan_browser AS browser, liekan_os AS os, liekan_device AS device, liekan_screen AS screen,
       liekan_language AS language, liekan_distinct_id AS distinct_id FROM ${v2GeographicEventRelation()})`,
-    `heatmap_event AS (SELECT * FROM ${v2Tables.heatmap} WHERE website_id={wh_site:UUID} AND epoch={wh_epoch:UInt64})`,
-    `session_replay AS (SELECT * FROM ${v2Tables.sessionReplay} WHERE website_id={wh_site:UUID} AND epoch={wh_epoch:UInt64})`,
-    `event_data AS (SELECT d.*, d.website_event_id AS event_id, e.session_id, e.event_name, e.url_path
+      [],
+    ],
+    [
+      'heatmap_event',
+      `heatmap_event AS (SELECT * FROM ${v2Tables.heatmap} WHERE website_id={wh_site:UUID} AND epoch={wh_epoch:UInt64})`,
+      [],
+    ],
+    [
+      'session_replay',
+      `session_replay AS (SELECT * FROM ${v2Tables.sessionReplay} WHERE website_id={wh_site:UUID} AND epoch={wh_epoch:UInt64})`,
+      [],
+    ],
+    [
+      'event_data',
+      `event_data AS (SELECT d.*, d.website_event_id AS event_id, e.session_id, e.event_name, e.url_path
       FROM ${v2EventDetailRelation('event_data')} d
       INNER JOIN website_event e ON e.website_id=d.website_id AND e.event_id=d.website_event_id
       WHERE d.website_id={wh_site:UUID} AND d.epoch={wh_epoch:UInt64})`,
-    `session_data AS (SELECT * FROM ${v2Tables.sessionData} WHERE website_id={wh_site:UUID} AND epoch={wh_epoch:UInt64})`,
-    `session_link AS (SELECT * FROM ${v2Tables.sessionLink} WHERE website_id={wh_site:UUID} AND epoch={wh_epoch:UInt64})`,
-    `website_revenue AS (SELECT r.*, e.url_path, e.visit_id
+      ['website_event'],
+    ],
+    [
+      'session_data',
+      `session_data AS (SELECT * FROM ${v2Tables.sessionData} WHERE website_id={wh_site:UUID} AND epoch={wh_epoch:UInt64})`,
+      [],
+    ],
+    [
+      'session_link',
+      `session_link AS (SELECT * FROM ${v2Tables.sessionLink} WHERE website_id={wh_site:UUID} AND epoch={wh_epoch:UInt64})`,
+      [],
+    ],
+    [
+      'website_revenue',
+      `website_revenue AS (SELECT r.*, e.url_path, e.visit_id
       FROM ${v2EventDetailRelation('revenue')} r
       INNER JOIN website_event e ON e.website_id=r.website_id AND e.event_id=r.event_id
       WHERE r.website_id={wh_site:UUID} AND r.epoch={wh_epoch:UInt64})`,
-    hourly
-      ? `website_event_stats_hourly AS ${hourly}`
-      : `website_event_stats_hourly AS (SELECT e.* EXCEPT(${arrays.join(',')}),
+      ['website_event'],
+    ],
+    [
+      'website_event_stats_hourly',
+      hourly
+        ? `website_event_stats_hourly AS ${hourly}`
+        : `website_event_stats_hourly AS (SELECT e.* EXCEPT(${arrays.join(',')}),
       ${arrays.map(c => `${c === 'event_name' ? "if(e.event_type=2,[coalesce(e.event_name,'')],[])" : `arrayFilter(v->v!=''${c === 'referrer_domain' ? " AND v!=coalesce(e.hostname,'')" : ''},[coalesce(e.${c},'')])`} AS ${c}`).join(',')},
       toUInt64(event_type NOT IN(2,5)) AS views,created_at AS min_time,created_at AS max_time,
       arrayReduce('argMinState',[coalesce(e.url_path,'')],[e.created_at]) AS entry_url,
       arrayReduce('argMaxState',[coalesce(e.url_path,'')],[e.created_at]) AS exit_url FROM website_event e)`,
-    `event_data_pivot AS (SELECT website_id,session_id,event_id,event_name,url_path,created_at,
+      hourly ? [] : ['website_event'],
+    ],
+    [
+      'event_data_pivot',
+      `event_data_pivot AS (SELECT website_id,session_id,event_id,event_name,url_path,created_at,
       groupArrayState(data_key) AS property_keys,
       groupArrayState(multiIf(data_type IN(1,3,5),coalesce(string_value,''),data_type=2,toString(coalesce(number_value,0)),data_type=4,toString(coalesce(date_value,toDateTime64(0,6))),'')) AS property_values,
       groupArrayState(toUInt32(data_type)) AS property_types FROM event_data
       GROUP BY website_id,session_id,event_id,event_name,url_path,created_at)`,
+      ['event_data', 'website_event'],
+    ],
   ];
+  if (!referencedSql) return entries.map(([, sql]) => sql);
+  const needed = new Set<string>();
+  for (const [name, , deps] of entries) {
+    if (new RegExp(`\\b${name}\\b`, 'i').test(referencedSql)) {
+      needed.add(name);
+      for (const dep of deps) needed.add(dep);
+    }
+  }
+  if (!needed.size) return entries.map(([, sql]) => sql);
+  return entries.filter(([name]) => needed.has(name)).map(([, sql]) => sql);
 }

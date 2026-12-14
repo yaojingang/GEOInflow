@@ -31,7 +31,7 @@ export interface CachedResult<T> {
   value: T;
   generatedAt: number;
   expiresAt: number;
-  status: 'hit' | 'miss' | 'coalesced';
+  status: 'hit' | 'miss' | 'coalesced' | 'stale';
   tier?: 'memory' | 'redis' | 'postgres' | 'computed';
 }
 interface Entry {
@@ -39,6 +39,7 @@ interface Entry {
   tags: string[];
   generatedAt: number;
   expiresAt: number;
+  staleUntil: number;
 }
 interface Flight {
   tags: string[];
@@ -96,7 +97,7 @@ export class QueryCache {
     };
   }
 
-  putLocal<T>(key: string, result: CachedResult<T>, tags: string[]) {
+  putLocal<T>(key: string, result: CachedResult<T>, tags: string[], staleTtl = 0) {
     const bytes = encode(result.value);
     if (
       result.expiresAt <= this.now() ||
@@ -104,7 +105,8 @@ export class QueryCache {
     )
       return;
     this.remove(key);
-    for (const [oldKey, old] of this.entries) if (old.expiresAt <= this.now()) this.remove(oldKey);
+    for (const [oldKey, old] of this.entries)
+      if (old.staleUntil <= this.now()) this.remove(oldKey);
     while (this.entries.size >= this.maxEntries || this.bytes + bytes.length > this.maxBytes)
       this.remove(this.entries.keys().next().value!);
     this.entries.set(key, {
@@ -112,6 +114,7 @@ export class QueryCache {
       tags,
       generatedAt: result.generatedAt,
       expiresAt: result.expiresAt,
+      staleUntil: result.expiresAt + Math.max(0, staleTtl),
     });
     this.bytes += bytes.length;
   }
@@ -141,6 +144,7 @@ export class QueryCache {
     tags: string[],
     load: () => Promise<T>,
     refresh = false,
+    staleTtl = 0,
   ): Promise<CachedResult<T>> {
     if (currentCacheContext()?.probeOnly) {
       const cached = await this.peek<T>(key, tags);
@@ -149,8 +153,9 @@ export class QueryCache {
     }
     if (this.runtime) return this.runtime(key, ttl, tags, load, refresh);
     if (refresh) this.remove(key);
+    const now = this.now();
     const entry = this.entries.get(key);
-    if (entry && entry.expiresAt > this.now()) {
+    if (entry && entry.expiresAt > now) {
       this.entries.delete(key);
       this.entries.set(key, entry);
       return {
@@ -158,6 +163,54 @@ export class QueryCache {
         generatedAt: entry.generatedAt,
         expiresAt: entry.expiresAt,
         status: 'hit',
+      };
+    }
+    // Stale-While-Revalidate: serve recently expired snapshot immediately and refresh in background.
+    if (!refresh && entry && entry.staleUntil > now) {
+      this.entries.delete(key);
+      this.entries.set(key, entry);
+      if (!this.flights.has(key) && this.flights.size < this.maxEntries) {
+        const bgGeneratedAt = now;
+        const flight = { tags, refreshed: false, promise: null } as Flight;
+        flight.promise = Promise.resolve()
+          .then(load)
+          .then(value => {
+            const expiresAt = this.now() + ttl;
+            const bytes = encode(value);
+            if (
+              this.flights.get(key) === flight &&
+              expiresAt > this.now() &&
+              bytes.length <= this.maxBytes
+            ) {
+              for (const [oldKey, old] of this.entries)
+                if (old.staleUntil <= this.now()) this.remove(oldKey);
+              while (
+                this.entries.size >= this.maxEntries ||
+                this.bytes + bytes.length > this.maxBytes
+              )
+                this.remove(this.entries.keys().next().value!);
+              this.entries.set(key, {
+                bytes,
+                tags,
+                generatedAt: bgGeneratedAt,
+                expiresAt,
+                staleUntil: expiresAt + Math.max(0, staleTtl),
+              });
+              this.bytes += bytes.length;
+            }
+            return { value, generatedAt: bgGeneratedAt, expiresAt, status: 'miss' as const };
+          })
+          .finally(() => {
+            if (this.flights.get(key) === flight) this.flights.delete(key);
+          });
+        this.flights.set(key, flight);
+        void flight.promise.catch(() => {});
+      }
+      return {
+        value: decode(entry.bytes),
+        generatedAt: entry.generatedAt,
+        expiresAt: entry.expiresAt,
+        status: 'stale',
       };
     }
     this.remove(key);
@@ -187,10 +240,16 @@ export class QueryCache {
           bytes.length <= this.maxBytes
         ) {
           for (const [oldKey, old] of this.entries)
-            if (old.expiresAt <= this.now()) this.remove(oldKey);
+            if (old.staleUntil <= this.now()) this.remove(oldKey);
           while (this.entries.size >= this.maxEntries || this.bytes + bytes.length > this.maxBytes)
             this.remove(this.entries.keys().next().value!);
-          this.entries.set(key, { bytes, tags, generatedAt, expiresAt });
+          this.entries.set(key, {
+            bytes,
+            tags,
+            generatedAt,
+            expiresAt,
+            staleUntil: expiresAt + Math.max(0, staleTtl),
+          });
           this.bytes += bytes.length;
         }
         return { value, generatedAt, expiresAt, status: 'miss' as const };
