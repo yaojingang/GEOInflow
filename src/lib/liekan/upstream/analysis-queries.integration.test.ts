@@ -838,7 +838,7 @@ describe.skipIf(!enabled)('durable private query lifecycle in PostgreSQL', () =>
       execution.mockRestore();
     }
   });
-  it('serializes background work and yields a short unit for aged incremental and history work', async () => {
+  it('serializes background work, ignores a stale incremental ticket, and yields to history', async () => {
     const task = await request();
     expect(task.ready).toBe(false);
     await withAnalysisPermit('interactive', async () => {
@@ -847,7 +847,7 @@ describe.skipIf(!enabled)('durable private query lifecycle in PostgreSQL', () =>
     await sql(
       "UPDATE liekan_analysis_background_lease SET incremental_waiting_at=clock_timestamp()-interval '31 seconds' WHERE id",
     );
-    expect((await withAnalysisPermit('interactive', async () => true)).acquired).toBe(false);
+    expect((await withAnalysisPermit('interactive', async () => true)).acquired).toBe(true);
     expect((await withAnalysisPermit('incremental', async () => true)).acquired).toBe(true);
     await sql(
       "UPDATE liekan_analysis_background_lease SET history_waiting_at=clock_timestamp()-interval '10 seconds',interactive_turns=5 WHERE id",

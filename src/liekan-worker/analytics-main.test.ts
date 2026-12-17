@@ -4,12 +4,17 @@ import { afterEach, expect, it, vi } from 'vitest';
 const m = vi.hoisted(() => ({
   events: [] as string[],
   history: vi.fn(),
+  geoJob: vi.fn(async (_jobData: unknown, _boss: unknown) => {}),
+  geoDelivery: vi.fn(async (_job: unknown, _boss: unknown) => {}),
+  workers: new Map<string, (jobs: any[]) => Promise<void>>(),
 }));
 vi.mock('pg-boss', () => ({
   PgBoss: class {
     on() {}
     async start() {}
-    async work() {}
+    async work(name: string, _options: unknown, handler: (jobs: any[]) => Promise<void>) {
+      m.workers.set(name, handler);
+    }
   },
 }));
 vi.mock('node:fs/promises', () => ({ writeFile: async () => {} }));
@@ -51,7 +56,8 @@ vi.mock('../lib/liekan/upstream/analysis-background', () => ({
 }));
 vi.mock('../lib/liekan/upstream/geo-weight-snapshots', () => ({
   GEO_SNAPSHOT_QUEUE: 'synthetic-geo',
-  processGeoSnapshotJob: async () => {},
+  processGeoSnapshotJob: m.geoJob,
+  processGeoSnapshotDelivery: m.geoDelivery,
   reconcileGeoSnapshots: async () => {},
 }));
 vi.mock('../lib/liekan/upstream/analytics-hot', () => ({
@@ -105,4 +111,31 @@ it('dispatches queued reads before blocked history discovery and between dashboa
     'builds',
     'hot',
   ]);
+});
+
+it('routes GEO snapshot deliveries through processGeoSnapshotDelivery when Postgres-only', async () => {
+  vi.resetModules();
+  vi.useFakeTimers();
+  vi.spyOn(process, 'on').mockReturnValue(process);
+  m.events.length = 0;
+  m.workers.clear();
+  m.geoJob.mockClear();
+  m.geoDelivery.mockClear();
+  m.history.mockResolvedValue(undefined);
+  await import('./analytics-main');
+  const handler = m.workers.get('synthetic-geo');
+  expect(handler).toBeDefined();
+  const job = {
+    id: '00000000-0000-4000-8000-000000000001',
+    name: 'synthetic-geo',
+    data: { headId: '00000000-0000-4000-8000-000000000002' },
+    retryCount: 0,
+    expireInSeconds: 120,
+    heartbeatSeconds: null,
+    signal: new AbortController().signal,
+  };
+  await handler?.([job]);
+  expect(m.geoDelivery).toHaveBeenCalledOnce();
+  expect(m.geoDelivery.mock.calls[0]?.[0]).toBe(job);
+  expect(m.geoJob).not.toHaveBeenCalled();
 });
