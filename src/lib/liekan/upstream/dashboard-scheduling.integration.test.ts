@@ -38,6 +38,11 @@ import { canReadFirstPage } from './analysis-page-admission';
 import { pageReportParts } from '../contracts/page-report';
 import { lockWritableWebsite } from './server';
 import { processAnalysisBuild, pumpAnalysisBuilds } from './analysis-build-queue';
+import {
+  GEO_SNAPSHOT_QUEUE,
+  processGeoSnapshotDelivery,
+  type GeoSnapshotJob,
+} from './geo-weight-snapshots';
 
 const withBlockedLane = (
   kind: Parameters<typeof withAnalysisPermit>[0],
@@ -1618,7 +1623,52 @@ describe.skipIf(!enabled)('ordinary dashboard demand scheduling in owned Postgre
     await sql(
       "UPDATE liekan_analysis_background_lease SET incremental_waiting_at=clock_timestamp()-interval '31 seconds' WHERE id",
     );
+    expect((await withAnalysisPermit('interactive', async () => true)).acquired).toBe(false);
     expect((await withAnalysisPermit('incremental', async () => true)).acquired).toBe(true);
+  });
+  it('defers a GEO delivery denied the analysis permit without claiming a snapshot attempt', async () => {
+    const headId = randomUUID();
+    await withDeliveryQueue(headId, async boss => {
+      const firstId = await boss.send(GEO_SNAPSHOT_QUEUE, { headId }, { retryLimit: 0 });
+      await sql(
+        `INSERT INTO liekan_geo_weight_head(id,website_id,hostname,timezone,as_of,epoch,algorithm,
+         scope_hash,strong_version,task_status,actor_id,ownership,job_id)
+         VALUES($1::uuid,$2::uuid,'scheduling.invalid','UTC',current_date,1,'fixture',
+         'fixture','fixture','queued',$3::uuid,'fixture',$4::uuid)`,
+        headId,
+        site,
+        actors[0].id,
+        firstId,
+      );
+      try {
+        const [delivery] = await boss.fetch<GeoSnapshotJob>(GEO_SNAPSHOT_QUEUE);
+        expect(delivery?.id).toBe(firstId);
+        const holder = await withAnalysisPermit('interactive', async () => {
+          await processGeoSnapshotDelivery(delivery, boss);
+          await processGeoSnapshotDelivery(delivery, boss);
+        });
+        expect(holder.acquired).toBe(true);
+        expect(await boss.complete(GEO_SNAPSHOT_QUEUE, delivery)).toMatchObject({ affected: 0 });
+        const [head] = await q(
+          'SELECT job_id,task_status,attempts FROM liekan_geo_weight_head WHERE id=$1::uuid',
+          headId,
+        );
+        expect(head).toMatchObject({ task_status: 'queued', attempts: 0 });
+        expect(head.job_id).not.toBe(firstId);
+        const jobs = await boss.findJobs(GEO_SNAPSHOT_QUEUE, { data: { headId } });
+        expect(jobs).toHaveLength(2);
+        expect(jobs).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: firstId, state: 'failed' }),
+            expect.objectContaining({ id: head.job_id, state: 'created' }),
+          ]),
+        );
+      } finally {
+        for (const job of await boss.findJobs(GEO_SNAPSHOT_QUEUE, { data: { headId } }))
+          await boss.deleteJob(GEO_SNAPSHOT_QUEUE, job.id);
+        await sql('DELETE FROM liekan_geo_weight_head WHERE id=$1::uuid', headId);
+      }
+    });
   });
   it('retains pending history after a short unit and yields again after five interactive turns', async () => {
     const ids = await Promise.all([pendingBuild('history'), pendingBuild('history', otherSite)]);

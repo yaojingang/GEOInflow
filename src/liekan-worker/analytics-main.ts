@@ -20,6 +20,7 @@ import {
 import { withAnalysisPermit } from '../lib/liekan/upstream/analysis-background';
 import {
   GEO_SNAPSHOT_QUEUE,
+  processGeoSnapshotDelivery,
   processGeoSnapshotJob,
   reconcileGeoSnapshots,
   type GeoSnapshotJob,
@@ -35,6 +36,7 @@ import {
 import { analyticsRedis } from '../lib/liekan/upstream/analytics-redis';
 import { closeWarehouseProcessResources } from '../lib/liekan/warehouse/process-resources';
 import prisma from '../lib/prisma';
+import { runAnalyticsMaintenance } from './analytics-maintenance';
 import { processAnalyticsRefresh, readAnalyticsHotStrongVersion } from './analytics-refresh';
 import {
   warehouseEnabled,
@@ -66,15 +68,17 @@ async function pump() {
 async function pumpSelected() {
   if (stopped) return;
   if (warehouseEnabled()) return;
-  await pumpAnalysisQueries(boss);
-  await bootstrapAnalysisHistory();
-  await pumpAnalysisQueries(boss);
-  await reconcileAnalysisRollups();
-  await pumpDashboardDemand(() => pumpAnalysisQueries(boss));
-  await pumpAnalysisQueries(boss);
-  await pumpAnalysisBuilds(boss);
-  await pumpAnalyticsHot(boss, readAnalyticsHotStrongVersion);
-  await maintainAnalyticsInputSummaries();
+  await runAnalyticsMaintenance([
+    ['pumpAnalysisQueries', () => pumpAnalysisQueries(boss)],
+    ['bootstrapAnalysisHistory', bootstrapAnalysisHistory],
+    ['pumpAnalysisQueries', () => pumpAnalysisQueries(boss)],
+    ['reconcileAnalysisRollups', reconcileAnalysisRollups],
+    ['pumpDashboardDemand', () => pumpDashboardDemand(() => pumpAnalysisQueries(boss))],
+    ['pumpAnalysisQueries', () => pumpAnalysisQueries(boss)],
+    ['pumpAnalysisBuilds', () => pumpAnalysisBuilds(boss)],
+    ['pumpAnalyticsHot', () => pumpAnalyticsHot(boss, readAnalyticsHotStrongVersion)],
+    ['maintainAnalyticsInputSummaries', maintainAnalyticsInputSummaries],
+  ]);
 }
 await boss.start();
 let storageScheduledAt = Date.now();
@@ -95,20 +99,25 @@ await boss.work<GeoSnapshotJob>(
       if (!stopped) {
         await withinWarehouseAuthority(async () => {
           if (warehouseEnabled()) await processGeoSnapshotJob(job.data, boss);
-          else await withAnalysisPermit('interactive', () => processGeoSnapshotJob(job.data, boss));
+          else await processGeoSnapshotDelivery(job, boss);
         });
       }
   },
 );
 const geoMaintenance = setInterval(() => {
   if (!stopped) {
-    void withinWarehouseAuthority(() => reconcileGeoSnapshots(boss)).catch(() => {});
+    void withinWarehouseAuthority(() =>
+      runAnalyticsMaintenance([['reconcileGeoSnapshots', () => reconcileGeoSnapshots(boss)]]),
+    ).catch(() => {});
     void withinWarehouseAuthority(async () => {
-      if (!warehouseEnabled()) await probeAnalysisExpansion();
+      if (!warehouseEnabled())
+        await runAnalyticsMaintenance([['probeAnalysisExpansion', probeAnalysisExpansion]]);
     }).catch(() => {});
   }
 }, 60000);
-void withinWarehouseAuthority(() => reconcileGeoSnapshots(boss)).catch(() => {});
+void withinWarehouseAuthority(() =>
+  runAnalyticsMaintenance([['reconcileGeoSnapshots', () => reconcileGeoSnapshots(boss)]]),
+).catch(() => {});
 await boss.work<AnalyticsRefreshJob>(
   ANALYTICS_QUEUE,
   { localConcurrency: 1, batchSize: 1, pollingIntervalSeconds: 1 },

@@ -51,6 +51,7 @@ export async function withAnalysisPermit<T>(
           );
         return row;
       }
+      // An aged incremental ticket gets priority only while runnable incremental demand exists.
       const [row] = await tx.$queryRawUnsafe<{ epoch: bigint }[]>(
         `WITH slot AS(SELECT id FROM liekan_analysis_background_lease WHERE id FOR UPDATE SKIP LOCKED)
        UPDATE liekan_analysis_background_lease SET token=$1::uuid,epoch=epoch+1,
@@ -61,7 +62,8 @@ export async function withAnalysisPermit<T>(
        incremental_waiting_at=CASE WHEN $2='incremental' THEN NULL ELSE incremental_waiting_at END,
        history_waiting_at=CASE WHEN $2='history' THEN NULL ELSE history_waiting_at END
        WHERE id IN(SELECT id FROM slot) AND (lease_until IS NULL OR lease_until<=clock_timestamp())
-       AND ($2='incremental' OR incremental_waiting_at IS NULL OR incremental_waiting_at>clock_timestamp()-interval '30 seconds')
+       AND ($2='incremental' OR incremental_waiting_at IS NULL OR incremental_waiting_at>clock_timestamp()-interval '30 seconds'
+          OR ${analysisBuildWaitingSql.incremental} IS NULL)
        AND ($2 IN('history','incremental') OR history_waiting_at IS NULL OR interactive_turns<5)
        AND ($2<>'history' OR interactive_turns>=5 OR (NOT EXISTS(SELECT 1 FROM liekan_analysis_query q WHERE q.status IN('queued','running') AND NOT ${dashboardAnalysisWorkSql}) AND NOT EXISTS(SELECT 1 FROM liekan_geo_weight_head WHERE task_status IN('queued','running'))))
        AND ($2<>'incremental' OR incremental_waiting_at<=clock_timestamp()-interval '30 seconds' OR (NOT EXISTS(SELECT 1 FROM liekan_analysis_query q WHERE q.status IN('queued','running') AND NOT ${dashboardAnalysisWorkSql}) AND NOT EXISTS(SELECT 1 FROM liekan_geo_weight_head WHERE task_status IN('queued','running'))))
