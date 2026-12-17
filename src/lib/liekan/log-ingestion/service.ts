@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { logPublicOrigin } from '../contracts/installation';
+import { logPublicOrigin, type InstallationStatus } from '../contracts/installation';
 import { healthSchema } from '../contracts/log-sources';
 import { getPublishedCatalog } from '../crawlers/published';
 import { applyTrustedEdgeIdentity } from '../crawlers/request-verification';
@@ -40,7 +40,8 @@ import {
 } from './protocol';
 import { enqueue, LOG_QUEUE, PROVIDER_QUEUE } from './queue';
 import { verificationSnapshots } from './ranges';
-import { newToken, tokenHash } from './secrets';
+import { newToken, openPlatformSecret, tokenHash } from './secrets';
+import { publishLogSource } from './cloudflare-credential';
 
 // Automatic records already carry normalized event times and batches are capped at 1,000.
 function earliestEventAt(records: AutomaticRecord[]) {
@@ -61,10 +62,12 @@ export interface LogSource {
   requested_policy_revision: bigint | number;
   provider_config: string | null;
   provider_job_id: string | null;
+  error_code?: string | null;
   health?: {
     fieldCapabilities?: Record<string, boolean>;
     measurement?: { version: string; observedAt: string; samplingRate: number };
-  };
+    providerCredentialUnusable?: boolean;
+  } | null;
 }
 export const uuid = (id: string) => {
   if (!z.uuid().safeParse(id).success) throw new LiekanError('接入标识无效');
@@ -192,15 +195,17 @@ export async function createSource(
   )[0];
   return { source, token };
 }
-export async function listSources(websiteId: string) {
+type ListedLogSource = NonNullable<InstallationStatus['sources']>[number];
+export async function listSources(websiteId: string): Promise<ListedLogSource[]> {
   // The warehouse upload tracks published progress, while the ingest batch
   // also covers legacy uploads and is retained according to the log policy.
-  return query(
+  const rows = await query<ListedLogSource & { provider_config?: string | null }>(
     `SELECT s.id,s.kind,s.domain,s.state,s.credential_version AS "credentialVersion",s.last_heartbeat_at AS "lastHeartbeatAt",s.last_received_at AS "lastReceivedAt",s.last_processed_at AS "lastProcessedAt",s.last_test_at AS "lastTestAt",s.error_code AS "errorCode",s.health,
     (SELECT count(*)::int FROM liekan_ingest_batch b WHERE b.source_id=s.id AND b.state='pending') AS backlog,
     (SELECT count(*)::int FROM liekan_ingest_batch b WHERE b.source_id=s.id AND b.state='failed') AS failed,
     EXISTS(SELECT 1 FROM liekan_log_interval i WHERE i.source_id=s.id AND i.ends_at IS NULL) AS primary,
     (s.provider_config IS NOT NULL AND (s.state='disconnected' OR s.credential_hash IS NULL)) AS "cleanupPending",
+    s.provider_config,
     CASE WHEN latest.id IS NOT NULL THEN jsonb_build_object(
       'receivedAt',latest.received_at,
       'state',CASE
@@ -230,6 +235,7 @@ export async function listSources(websiteId: string) {
     websiteId,
     warehouseIntakeEnabled(),
   );
+  return rows.map(row => publishLogSource(row, openPlatformSecret));
 }
 export async function receiveBatch(request: Request, sourceId: string) {
   return withPublishedRegistry(() => receivePinnedBatch(request, sourceId));

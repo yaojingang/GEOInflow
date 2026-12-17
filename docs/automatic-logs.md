@@ -13,7 +13,7 @@
 
 Cloudflare 应用应按[官方 OAuth 指南](https://developers.cloudflare.com/fundamentals/oauth/create-an-oauth-client/)中的可选权限配置读取匹配 Zone 与管理 Logpush 所需的最小权限，并完成供应商的应用登记、域名验证及可见性要求。Zone 与 Logpush 的实际可用性在授权和任务创建时核对。账户套餐、日志字段和费用由 Cloudflare 决定，连接前需要用户确认。官方权限标识通过授权账户的 scopes API 获取，避免猜测权限 ID。
 
-授权请求默认显式携带 `zone.read logs.read logs.write`。在 OAuth 客户端中登记相应的 Zone 读取及 Zone Logs 读写权限；账户级 Logs 权限与 Zone Logs 权限的作用范围不同。以官方 scopes 目录和当前账户允许配置的权限为准。需要调整时，在私有 `.env` 设置 `CLOUDFLARE_OAUTH_SCOPES`，使用空格分隔；标准 Compose 会将它传入应用。修改后重建应用容器以加载配置，并重新发起授权。该变量不会为客户端或账户自动添加权限。
+授权请求默认显式携带 `zone.read logs.read logs.write`，并始终包含协议 scope `offline_access`。Cloudflare 在 OAuth 客户端启用 Refresh Token 授权类型时允许该 scope；授权请求包含 `offline_access` 后，令牌响应才会返回 refresh token。在 OAuth 客户端中登记相应的 Zone 读取及 Zone Logs 读写权限；账户级 Logs 权限与 Zone Logs 权限的作用范围不同。以官方 scopes 目录和当前账户允许配置的权限为准。需要调整 Zone 与 Logs 权限时，在私有 `.env` 设置 `CLOUDFLARE_OAUTH_SCOPES`，使用空格分隔。应用会在该列表缺少 `offline_access` 时追加，已包含时保持原顺序。标准 Compose 会将它传入应用。修改后重建应用容器以加载配置，并重新发起授权。该变量不会为客户端或账户自动添加权限。已有连接要拿到 refresh token，需要重新授权。
 
 Logpush 返回“当前账户未启用”时，连接显示独立的能力提示；缺少 Zone 日志权限时显示权限提示。两者暂停该来源并保留已有接收凭据，不再统一要求按“授权失效”重新连接。真实认证失败仍会撤销接收授权。Cloudflare 已提供[各套餐自助启用及按用量计费](https://developers.cloudflare.com/changelog/post/2026-09-30-logpush-usage-based-pricing/)，具体数据集、账户启用状态和费用需在供应商处确认，也可改用服务器采集。应用不会自动启用计费服务。
 
@@ -77,7 +77,7 @@ Logpush 只接收当前网站域名的 `eyeball` 请求，采样率为 1，包�
 
 日志输出固定使用 `rfc3339ns`，保留纳秒时间供事件识别，遵循[官方输出选项](https://developers.cloudflare.com/logs/logpush/logpush-job/log-output-options/)。
 
-接入使用[Cloudflare 官方 OAuth 端点](https://developers.cloudflare.com/fundamentals/oauth/integrate-with-cloudflare/)，凭据撤销遵循 [RFC 7009](https://www.rfc-editor.org/rfc/rfc7009)。后台维护检查任务归属、启停状态和重置代次。只有供应商返回 refresh token 时才使用刷新流程；其他过期授权显示重新授权。断开连接、网站变更或权限撤销后，后台禁用属于该来源的远端任务并撤销该授权凭据，记录停用阶段以支持撤销请求重试。供应商授权已经失效时，清理会持续显示待处理，需要账户所有者在 Cloudflare 核对停用结果。
+接入使用[Cloudflare 官方 OAuth 端点](https://developers.cloudflare.com/fundamentals/oauth/integrate-with-cloudflare/)，凭据撤销遵循 [RFC 7009](https://www.rfc-editor.org/rfc/rfc7009)。后台维护检查任务归属、启停状态和重置代次。只有供应商返回 refresh token 时才使用刷新流程；其他过期授权显示重新授权。授权结果没有 refresh token 时，网站设置提示 Cloudflare OAuth 客户端缺少 Refresh Token 授权类型，访问令牌大约 1 小时后失效。Cloudflare 拒绝该凭据，或访问令牌已过期且没有 refresh token 时，来源记为需要重新授权，周期维护不再把该凭据发给 Cloudflare，直到用户重新连接。断开连接、网站变更或权限撤销后，后台在凭据仍可用时禁用属于该来源的远端任务并撤销该授权凭据。供应商授权已经失效时，清理继续显示待处理，账户所有者在 Cloudflare 核对停用结果。网络超时等暂时失败保持重试。
 
 来源切换与重置导致的配置冲突保留授权，允许在网站设置重新确认。恢复暂停任务时先更新完整配置和当前采集代次，再启用任务。平台记录已配置的接收域名，迁移公网域名后仍可核对并停用原有任务；重复清理失败保留重试状态。
 
